@@ -199,6 +199,7 @@ struct State {
     device_key_pkcs8: Vec<u8>,
     frame_slot: caststream::FrameSlot,
     shared: Arc<gui::Shared>,
+    stream_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 type TlsStream = StreamOwned<ServerConnection, TcpStream>;
@@ -627,12 +628,18 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                             .collect::<Vec<_>>()
                     ));
                     if let Some(stream) = streams.first().cloned() {
-                        let (slot, status) = {
-                            let s = st.lock().unwrap();
-                            (s.frame_slot.clone(), s.shared.clone())
+                        let (slot, status, stop) = {
+                            let mut s = st.lock().unwrap();
+                            // a new offer replaces the running session
+                            if let Some(prev) = s.stream_stop.take() {
+                                prev.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            s.stream_stop = Some(stop.clone());
+                            (s.frame_slot.clone(), s.shared.clone(), stop)
                         };
                         status.set(gui::UiState::Connecting, "offer received, opening the media port");
-                        match caststream::start_session(stream, slot, status) {
+                        match caststream::start_session(stream, slot, status, stop) {
                             Some(port) => {
                                 let answer =
                                     caststream::build_answer(&v["seqNum"], &indexes, &ssrcs, port);
@@ -831,6 +838,7 @@ fn main() {
         device_key_pkcs8: key_pkcs8,
         frame_slot: frame_slot.clone(),
         shared: shared.clone(),
+        stream_stop: None,
     }));
 
     let listener = match TcpListener::bind(("0.0.0.0", port)) {

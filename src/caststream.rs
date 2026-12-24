@@ -15,6 +15,7 @@
 use std::io::{Read, Write};
 use std::net::UdpSocket;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -252,6 +253,7 @@ pub fn start_session(
     stream: StreamInfo,
     slot: FrameSlot,
     status: Arc<Shared>,
+    stop: Arc<AtomicBool>,
 ) -> Option<u16> {
     let socket = match UdpSocket::bind("0.0.0.0:0") {
         Ok(s) => s,
@@ -278,6 +280,10 @@ pub fn start_session(
         let mut rtcp_addr: Option<std::net::SocketAddr> = None;
         let mut last_rtcp = Instant::now();
         loop {
+            if stop.load(Ordering::Relaxed) {
+                log_session_end();
+                break;
+            }
             match socket.recv_from(&mut buf) {
                 Ok((n, addr)) => {
                     last_data = Instant::now();
@@ -386,8 +392,18 @@ pub fn start_session(
                 }
             }
         }
+        // release the decoder process when this session ends
+        if let Some((mut child, _)) = decoder.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        log_session_end();
     });
     Some(port)
+}
+
+fn log_session_end() {
+    eprintln!("[cast] session closed");
 }
 
 /// Minimal compound RTCP: receiver report + picture loss indication (keyframe request).
