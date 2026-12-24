@@ -14,7 +14,10 @@ cp /tmp/cast-build/target/release/bob-cast "$PKG/usr/bin/bob-cast"
 chmod 755 "$PKG/usr/bin/bob-cast"
 cp /tmp/ffmpeg-8.1.3/ffmpeg "$PKG/usr/lib/bob-cast/ffmpeg"
 chmod 755 "$PKG/usr/lib/bob-cast/ffmpeg"
-cp /workspace/cast-spike/site/assets/app-icon.png "$PKG/usr/share/icons/hicolor/256x256/apps/bob-cast.png"
+for s in 64 128 256 512; do
+  mkdir -p "$PKG/usr/share/icons/hicolor/${s}x${s}/apps"
+  cp "/workspace/cast-spike/assets/icons/bob-cast-${s}.png" "$PKG/usr/share/icons/hicolor/${s}x${s}/apps/bob-cast.png"
+done
 
 cat > "$PKG/usr/share/applications/bob-cast.desktop" <<'EOF'
 [Desktop Entry]
@@ -27,7 +30,7 @@ Comment[ar]=اعرض شاشة موبايلك على الكمبيوتر
 Exec=bob-cast
 Icon=bob-cast
 Terminal=false
-Categories=Network;AudioVideo;GTK;
+Categories=AudioVideo;
 Keywords=cast;chromecast;mirror;screen;
 StartupWMClass=bob-cast
 EOF

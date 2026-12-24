@@ -787,7 +787,12 @@ fn run_gui(
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 700.0])
             .with_min_inner_size([640.0, 400.0])
-            .with_title(format!("{name} - screen receiver")),
+            .with_title(format!("{name} - screen receiver"))
+            .with_icon(eframe::egui::IconData {
+                rgba: include_bytes!("../assets/icons/bob-cast-128.rgba").to_vec(),
+                width: 128,
+                height: 128,
+            }),
         ..Default::default()
     };
     let sh = shared.clone();

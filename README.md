@@ -1,5 +1,7 @@
 # Bob Cast
 
+<img src="assets/icons/bob-cast-128.png" width="96" alt="Bob Cast">
+
 Turn any computer into a **Chromecast-style screen receiver**: your phone sees it in the
 screen-cast / "Cast" list next to the TV, you tap it, and the phone's screen appears in a
 window on the computer — fullscreen with one click. No cable, no app on the phone, no
