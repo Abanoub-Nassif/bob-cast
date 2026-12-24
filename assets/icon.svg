@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Bob Cast">
+  <rect width="512" height="512" fill="#070E1D"/>
+  <g fill="none" stroke="#FCFBFE" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="127.8" y="135.6" width="287.5" height="194.7" rx="18" stroke-width="14.7"/>
+  </g>
+  <path d="M251.4 337.6 H308.6 L312 367.5 H243 Z" fill="#FCFBFE"/>
+  <rect x="213.6" y="367.5" width="127.7" height="15.5" rx="6" fill="#FCFBFE"/>
+  <g fill="none" stroke="#48E567" stroke-width="13.5" stroke-linecap="round">
+    <path d="M191.9 237.2 A 38.8 38.8 0 0 1 230.7 276"/>
+    <path d="M191.9 207.4 A 68.6 68.6 0 0 1 260.5 276"/>
+    <path d="M191.9 178 A 98 98 0 0 1 289.9 276"/>
+  </g>
+  <rect x="93.6" y="234.1" width="83.1" height="136.2" rx="7.2" fill="#070E1D" stroke="#FCFBFE" stroke-width="10"/>
+  <rect x="121.7" y="239.3" width="26.5" height="7.3" rx="3.6" fill="#FCFBFE"/>
+</svg>
