@@ -79,11 +79,14 @@ node sender.js          # protocol path
 node mirror-sender.js   # mirroring path
 ```
 
-## Packaging (Linux AppImage)
+## Packaging
 
 ```bash
+./scripts/build-deb.sh        # the download offered on the site
 ./scripts/build-appimage.sh   # needs appimagetool on PATH
 ```
+
+No AppImage is published at the moment: the `.deb` is the supported download.
 
 ## Contributing
 
@@ -95,11 +98,8 @@ platform or feature does not work, say so in the PR rather than in the release n
 - Source code in this repository: **MIT** (see `LICENSE`).
 - `bob-cast_0.3.0_amd64.deb` bundles an unmodified **ffmpeg** binary, which is **GPLv3**, so the
   package as a whole is distributed under GPLv3-compatible terms.
-- `InstinctCast-x86_64.AppImage` (v0.1.0-linux release) is the **Lite** build: it does **not** bundle
-  ffmpeg (it uses the system one), so that AppImage ships only MIT code.
-- A full build (see `scripts/build-appimage.sh`) bundles an unmodified **ffmpeg** binary, which is
-  **GPLv3** (`--enable-gpl --enable-version3`); that AppImage as a whole is distributed under
-  GPLv3-compatible terms. See `THIRD-PARTY-NOTICES.md`.
+- An AppImage built with `scripts/build-appimage.sh` also bundles that **ffmpeg** binary, so it is
+  distributed under the same GPLv3-compatible terms. See `THIRD-PARTY-NOTICES.md`.
 
 Rust crate dependencies are MIT/Apache-2.0; the notable exception is `ring`
 (ISC-style) and `rustls` (Apache-2.0/MIT).
