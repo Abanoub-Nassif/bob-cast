@@ -25,13 +25,13 @@ Known limits:
 ## Install (Linux)
 
 Download `bob-cast_0.3.0_amd64.deb` (5.5 MB) from the
-[latest release](https://github.com/Abanoub-Nassif/bob-cast/releases/latest), double-click it and
+[v0.3.0 release](https://github.com/Abanoub-Nassif/bob-cast/releases/tag/v0.3.0), double-click it and
 press **Install**. No terminal needed. The package bundles ffmpeg and adds **Bob Cast** to your
 applications menu. Ubuntu 22.04+ (64-bit), about 19 MB installed.
 
-The older `InstinctCast-x86_64.AppImage` from the 0.1.0 build is still in the
-[v0.1.0-linux release](https://github.com/Abanoub-Nassif/bob-cast/releases/tag/v0.1.0-linux).
-It predates audio support and the current packaging; the `.deb` above is the supported download.
+> **0.3.1 is coming with security fixes.** This 0.3.0 build has no approval prompt, so any
+> device on the same network can start a cast to the window. Keep the receiver off networks
+> you do not trust until 0.3.1 ships.
 
 ## How it works
 
