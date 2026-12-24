@@ -1,0 +1,5 @@
+/target
+/dist
+/test/node_modules
+*.AppImage
+*.log
