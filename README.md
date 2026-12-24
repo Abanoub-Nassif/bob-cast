@@ -29,8 +29,9 @@ Download `bob-cast_0.3.0_amd64.deb` (5.5 MB) from the
 press **Install**. No terminal needed. The package bundles ffmpeg and adds **Bob Cast** to your
 applications menu. Ubuntu 22.04+ (64-bit), about 19 MB installed.
 
-The older `InstinctCast-x86_64.AppImage` (0.1.0, Lite build, no audio) is still in the
+The older `InstinctCast-x86_64.AppImage` from the 0.1.0 build is still in the
 [v0.1.0-linux release](https://github.com/Abanoub-Nassif/bob-cast/releases/tag/v0.1.0-linux).
+It predates audio support and the current packaging; the `.deb` above is the supported download.
 
 ## How it works
 
@@ -52,16 +53,15 @@ Requires Rust 1.80+ and `openssl` on the build machine.
 
 ```bash
 cargo build --release
-./target/release/cast-spike --name "Bob Cast (PC)"
+./target/release/bob-cast --name "Bob Cast (PC)"
 ```
 
 Runtime requirements on Linux:
 
-- `ffmpeg`: the published **Bob Cast Lite** AppImage does **not** bundle it, so install it
-  once with `sudo apt install ffmpeg`. On a plain build it must be in `PATH`, next to the binary,
-  or set `CAST_FFMPEG=/path/to/ffmpeg`. (A full build can bundle ffmpeg instead; see
-  `scripts/build-appimage.sh`.)
-- `openssl` (used once at startup to generate the device certificate in `/tmp`)
+- `ffmpeg`: the `.deb` bundles its own copy, so nothing to install. A build from source needs
+  ffmpeg in `PATH`, next to the binary, or set `CAST_FFMPEG=/path/to/ffmpeg`;
+  `scripts/build-appimage.sh` bundles it into the AppImage.
+- `openssl` (used once at startup to generate the device certificate in `~/.local/share/bob-cast`)
 - Ports: `8009/tcp`, `5353/udp`, plus an ephemeral UDP port for media
 
 ## Tests
