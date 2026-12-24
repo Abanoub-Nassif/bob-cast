@@ -15,7 +15,7 @@
 use std::io::{Read, Write};
 use std::net::UdpSocket;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,12 +30,44 @@ type AesCtr = ctr::Ctr128BE<Aes128>;
 pub const FRAME_W: usize = 1280;
 pub const FRAME_H: usize = 720;
 
+static QUALITY: AtomicU32 = AtomicU32::new(0x3F80_0000);
+static QUALITY_GEN: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_quality(scale: f32) {
+    QUALITY.store(scale.clamp(0.25, 1.0).to_bits(), Ordering::Relaxed);
+    QUALITY_GEN.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn quality() -> f32 {
+    f32::from_bits(QUALITY.load(Ordering::Relaxed))
+}
+
+fn quality_gen() -> u32 {
+    QUALITY_GEN.load(Ordering::Relaxed)
+}
+
+fn output_size() -> (usize, usize) {
+    let s = quality();
+    let w = ((FRAME_W as f32 * s) as usize).max(320) & !1;
+    let h = ((FRAME_H as f32 * s) as usize).max(180) & !1;
+    (w, h)
+}
+
+#[derive(Clone)]
+pub struct Frame {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
 #[derive(Clone, Debug)]
 pub struct StreamInfo {
     pub index: i64,
     pub ssrc: u32,
     pub payload_type: u8,
     pub codec: String,
+    pub sample_rate: u32,
+    pub channels: u16,
     pub key: [u8; 16],
     pub iv_mask: [u8; 16],
     pub width: u32,
@@ -53,52 +85,72 @@ fn hex16(s: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
+/// One media stream from the offer: what we need to receive and decrypt it.
+#[derive(Clone, Debug, Default)]
+pub struct OfferPlan {
+    pub video: Option<StreamInfo>,
+    pub audio: Option<StreamInfo>,
+    /// stream indexes we accept; the sender only sends those
+    pub indexes: Vec<i64>,
+    /// our own RTCP ssrc per accepted stream
+    pub ssrcs: Vec<u32>,
+}
+
 /// Pick the streams we can actually decode. H.264 is what Android phones send;
 /// VP8 is what Chrome tab-mirroring sends. ffmpeg decodes both, but only H.264
-/// has a depacketizer here.
-pub fn parse_offer(offer: &Value) -> (Vec<StreamInfo>, Vec<i64>, Vec<u32>) {
-    let mut picked = Vec::new();
-    let mut indexes = Vec::new();
-    let mut ssrcs = Vec::new();
-    if let Some(streams) = offer["supportedStreams"].as_array() {
-        for s in streams {
-            let kind = s["type"].as_str().unwrap_or("");
-            if kind != "video_source" {
-                continue;
-            }
-            let codec = s["codecName"].as_str().unwrap_or("").to_lowercase();
-            if codec != "h264" {
-                continue;
-            }
-            let (Some(key), Some(iv)) = (
-                hex16(s["aesKey"].as_str().unwrap_or("")),
-                hex16(s["aesIvMask"].as_str().unwrap_or("")),
-            ) else {
-                continue;
-            };
-            let (mut w, mut h) = (1280u32, 720u32);
-            if let Some(res) = s["resolutions"].as_array().and_then(|r| r.first()) {
-                w = res["width"].as_u64().unwrap_or(1280) as u32;
-                h = res["height"].as_u64().unwrap_or(720) as u32;
-            }
-            let ssrc = s["ssrc"].as_u64().unwrap_or(0) as u32;
-            picked.push(StreamInfo {
-                index: s["index"].as_i64().unwrap_or(0),
-                ssrc,
-                payload_type: s["rtpPayloadType"].as_u64().unwrap_or(96) as u8,
-                codec,
-                key,
-                iv_mask: iv,
-                width: w,
-                height: h,
-            });
-            indexes.push(s["index"].as_i64().unwrap_or(0));
-            // real devices answer with the sender's ssrc + 1 for their own RTCP
-            ssrcs.push(ssrc.wrapping_add(1));
-            break; // one video stream is enough
+/// has a depacketizer here. Audio is opus on Android, aac on some senders.
+pub fn parse_offer(offer: &Value) -> OfferPlan {
+    let mut plan = OfferPlan::default();
+    let Some(streams) = offer["supportedStreams"].as_array() else {
+        return plan;
+    };
+    for s in streams {
+        let kind = s["type"].as_str().unwrap_or("");
+        let codec = s["codecName"].as_str().unwrap_or("").to_lowercase();
+        let is_video = kind == "video_source" && codec == "h264";
+        let is_audio = kind == "audio_source" && (codec == "opus" || codec == "aac");
+        if !is_video && !is_audio {
+            continue;
+        }
+        if (is_video && plan.video.is_some()) || (is_audio && plan.audio.is_some()) {
+            continue;
+        }
+        let (Some(key), Some(iv)) = (
+            hex16(s["aesKey"].as_str().unwrap_or("")),
+            hex16(s["aesIvMask"].as_str().unwrap_or("")),
+        ) else {
+            continue;
+        };
+        let (mut w, mut h) = (1280u32, 720u32);
+        if let Some(res) = s["resolutions"].as_array().and_then(|r| r.first()) {
+            w = res["width"].as_u64().unwrap_or(1280) as u32;
+            h = res["height"].as_u64().unwrap_or(720) as u32;
+        }
+        let ssrc = s["ssrc"].as_u64().unwrap_or(0) as u32;
+        let info = StreamInfo {
+            index: s["index"].as_i64().unwrap_or(0),
+            ssrc,
+            payload_type: s["rtpPayloadType"]
+                .as_u64()
+                .unwrap_or(if is_video { 96 } else { 97 }) as u8,
+            codec: codec.clone(),
+            sample_rate: s["sampleRate"].as_u64().unwrap_or(48000) as u32,
+            channels: s["channels"].as_u64().unwrap_or(2) as u16,
+            key,
+            iv_mask: iv,
+            width: if is_video { w } else { 0 },
+            height: if is_video { h } else { 0 },
+        };
+        plan.indexes.push(info.index);
+        // real devices answer with the sender's ssrc + 1 for their own RTCP
+        plan.ssrcs.push(ssrc.wrapping_add(1));
+        if is_video {
+            plan.video = Some(info);
+        } else {
+            plan.audio = Some(info);
         }
     }
-    (picked, indexes, ssrcs)
+    plan
 }
 
 pub fn build_answer(seq_num: &Value, indexes: &[i64], ssrcs: &[u32], udp_port: u16) -> Value {
@@ -129,7 +181,7 @@ pub fn build_answer(seq_num: &Value, indexes: &[i64], ssrcs: &[u32], udp_port: u
     })
 }
 
-fn ffmpeg_path() -> String {
+pub(crate) fn ffmpeg_path() -> String {
     if let Ok(p) = std::env::var("CAST_FFMPEG") {
         return p;
     }
@@ -156,7 +208,7 @@ fn ffmpeg_path() -> String {
 }
 
 /// Directory holding the shared libraries bundled with ffmpeg, if any.
-fn bundled_lib_dir(ffmpeg: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn bundled_lib_dir(ffmpeg: &str) -> Option<std::path::PathBuf> {
     let p = std::path::Path::new(ffmpeg);
     let dir = p.parent()?;
     let candidate = dir.join("lib");
@@ -168,10 +220,16 @@ fn bundled_lib_dir(ffmpeg: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Shared "latest decoded frame" slot between the decoder thread and the window.
-pub type FrameSlot = Arc<Mutex<Option<Vec<u8>>>>;
+pub type FrameSlot = Arc<Mutex<Option<Frame>>>;
 
 fn spawn_decoder(slot: FrameSlot) -> Option<(Child, ChildStdin)> {
     let ff = ffmpeg_path();
+    let (out_w, out_h) = output_size();
+    let filter = format!(
+        "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
+        w = out_w,
+        h = out_h
+    );
     let mut cmd = Command::new(&ff);
     cmd.args([
             "-hide_banner",
@@ -180,7 +238,7 @@ fn spawn_decoder(slot: FrameSlot) -> Option<(Child, ChildStdin)> {
             "-flags", "low_delay",
             "-f", "h264",
             "-i", "pipe:0",
-            "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+            "-vf", &filter,
             "-pix_fmt", "rgba",
             "-f", "rawvideo",
             "pipe:1",
@@ -199,7 +257,7 @@ fn spawn_decoder(slot: FrameSlot) -> Option<(Child, ChildStdin)> {
     let stdin = child.stdin.take()?;
     let mut stdout = child.stdout.take()?;
     std::thread::spawn(move || {
-        let size = FRAME_W * FRAME_H * 4;
+        let size = out_w * out_h * 4;
         let mut buf = vec![0u8; size];
         let mut dumped = false;
         loop {
@@ -210,7 +268,11 @@ fn spawn_decoder(slot: FrameSlot) -> Option<(Child, ChildStdin)> {
                         dump_first_frame(&buf);
                     }
                     if let Ok(mut g) = slot.lock() {
-                        *g = Some(buf.clone());
+                        *g = Some(Frame {
+                            width: out_w,
+                            height: out_h,
+                            rgba: buf.clone(),
+                        });
                     }
                 }
                 Err(_) => break,
@@ -269,8 +331,29 @@ struct FrameBuf {
     first_seen: Instant,
 }
 
+struct AudioBuf {
+    frame_id: u32,
+    parts: Vec<Option<Vec<u8>>>,
+    filled: usize,
+}
+
+/// AES-128-CTR as Cast Streaming does it: nonce = a zero block with the frame
+/// id's low 32 bits big-endian at bytes 8..12, XORed with the stream's iv mask.
+fn decrypt_frame(key: &[u8; 16], iv_mask: &[u8; 16], frame_id: u32, cipher: &[u8]) -> Vec<u8> {
+    let mut nonce = [0u8; 16];
+    nonce[8..12].copy_from_slice(&frame_id.to_be_bytes());
+    for i in 0..16 {
+        nonce[i] ^= iv_mask[i];
+    }
+    let mut plain = cipher.to_vec();
+    let mut c = AesCtr::new(&(*key).into(), &nonce.into());
+    c.apply_keystream(&mut plain);
+    plain
+}
+
 pub fn start_session(
     stream: StreamInfo,
+    audio_stream: Option<StreamInfo>,
     slot: FrameSlot,
     status: Arc<Shared>,
     stop: Arc<AtomicBool>,
@@ -285,16 +368,38 @@ pub fn start_session(
     let port = socket.local_addr().map(|a| a.port()).unwrap_or(0);
     let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
 
-    let mut decoder = spawn_decoder(slot);
+    let mut decoder = spawn_decoder(slot.clone());
     if decoder.is_none() {
         status.set(UiState::Error, "ffmpeg not found - it is needed to decode the video");
     }
 
+    // audio is optional: no output device must not stop the picture
+    let audio_player = match &audio_stream {
+        Some(a) => {
+            let p = crate::audio::start(&a.codec, a.sample_rate, a.channels);
+            match &p {
+                Some(player) => eprintln!(
+                    "[cast] audio: {} ssrc={} pt={} {} Hz -> output {} Hz",
+                    a.codec, a.ssrc, a.payload_type, a.sample_rate, player.device_rate
+                ),
+                None => eprintln!("[cast] audio offered but no output device is available"),
+            }
+            p
+        }
+        None => None,
+    };
+    if let Ok(mut g) = status.audio_active.lock() {
+        *g = false;
+    }
+
     std::thread::spawn(move || {
         let mut current: Option<FrameBuf> = None;
+        let mut audio_cur: Option<AudioBuf> = None;
+        let mut audio_frames = 0u64;
         let mut buf = vec![0u8; 65536];
         let mut last_data = Instant::now();
         let mut frames_ok = 0u64;
+        let mut my_gen = quality_gen();
         let mut pkts = 0u64;
         let mut frames_seen = 0u64;
         let mut rtcp_addr: Option<std::net::SocketAddr> = None;
@@ -303,6 +408,17 @@ pub fn start_session(
             if stop.load(Ordering::Relaxed) {
                 log_session_end();
                 break;
+            }
+            if my_gen != quality_gen() {
+                my_gen = quality_gen();
+                if let Some((mut child, _)) = decoder.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                if let Ok(mut g) = slot.lock() {
+                    *g = None;
+                }
+                decoder = spawn_decoder(slot.clone());
             }
             match socket.recv_from(&mut buf) {
                 Ok((n, addr)) => {
@@ -313,11 +429,76 @@ pub fn start_session(
                     }
                     let pkt = &buf[..n];
                     let ssrc = u32::from_be_bytes([pkt[8], pkt[9], pkt[10], pkt[11]]);
+                    let pt = pkt[1] & 0x7f;
+
+                    // ---------------- audio stream (its own ssrc and key)
+                    if let Some(a) = &audio_stream {
+                        if ssrc == a.ssrc && pt == a.payload_type {
+                            let ts = u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
+                            let frame_id = ts >> 16;
+                            let cast = &pkt[12..19];
+                            let packet_id = u16::from_be_bytes([cast[2], cast[3]]);
+                            let max_packet = u16::from_be_bytes([cast[4], cast[5]]);
+                            let payload = &pkt[19..];
+                            if max_packet > 64 {
+                                continue;
+                            }
+                            let need_new = match &audio_cur {
+                                Some(f) => f.frame_id != frame_id,
+                                None => true,
+                            };
+                            if need_new {
+                                audio_cur = Some(AudioBuf {
+                                    frame_id,
+                                    parts: vec![None; max_packet as usize + 1],
+                                    filled: 0,
+                                });
+                            }
+                            let f = audio_cur.as_mut().unwrap();
+                            if (packet_id as usize) < f.parts.len()
+                                && f.parts[packet_id as usize].is_none()
+                            {
+                                f.parts[packet_id as usize] = Some(payload.to_vec());
+                                f.filled += 1;
+                            }
+                            if f.filled == f.parts.len() {
+                                let mut cipher = Vec::new();
+                                let mut ok = true;
+                                for p in &f.parts {
+                                    match p {
+                                        Some(d) => cipher.extend_from_slice(d),
+                                        None => {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                let fid = f.frame_id;
+                                audio_cur = None;
+                                if ok && audio_player.is_some() {
+                                    let plain = decrypt_frame(&a.key, &a.iv_mask, fid, &cipher);
+                                    crate::audio::push_packet(&plain);
+                                    audio_frames += 1;
+                                    if audio_frames == 1 {
+                                        if let Ok(mut g) = status.audio_active.lock() {
+                                            *g = true;
+                                        }
+                                        eprintln!(
+                                            "[cast] first audio frame ({} bytes, {} packets)",
+                                            plain.len(),
+                                            cipher.len()
+                                        );
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    }
+
                     if ssrc != stream.ssrc {
                         continue;
                     }
                     pkts += 1;
-                    let pt = pkt[1] & 0x7f;
                     if pt != stream.payload_type {
                         continue;
                     }
@@ -368,16 +549,8 @@ pub fn start_session(
                         }
                         frames_seen += 1;
                         if got_any && complete {
-                            // Cast Streaming: AES-128-CTR, nonce = zero block with the
-                            // frame id's low 32 bits big-endian at bytes 8..12, XOR iv mask.
-                            let mut nonce = [0u8; 16];
-                            nonce[8..12].copy_from_slice(&f.frame_id.to_be_bytes());
-                            for i in 0..16 {
-                                nonce[i] ^= stream.iv_mask[i];
-                            }
-                            let mut plain = cipher_frame.clone();
-                            let mut c = AesCtr::new(&stream.key.into(), &nonce.into());
-                            c.apply_keystream(&mut plain);
+                            let plain =
+                                decrypt_frame(&stream.key, &stream.iv_mask, f.frame_id, &cipher_frame);
                             let annex = to_annex_b(&plain);
                             if let Some((_, ref mut stdin)) = decoder {
                                 if stdin.write_all(&annex).is_err() {
@@ -386,7 +559,7 @@ pub fn start_session(
                                     let _ = stdin.flush();
                                     frames_ok += 1;
                                     if frames_ok <= 3 || frames_ok % 25 == 0 {
-                                        eprintln!("[cast] decoded frame #{frames_ok} (packets={pkts}, frames_seen={frames_seen})");
+                                        eprintln!("[cast] decoded frame #{frames_ok} (packets={pkts}, frames_seen={frames_seen}, audio={audio_frames})");
                                     }
                                     if frames_ok == 1 {
                                         status.set(UiState::Connected, "screen received");
@@ -412,7 +585,11 @@ pub fn start_session(
                 }
             }
         }
-        // release the decoder process when this session ends
+        // release the decoder process and the audio device when this session ends
+        crate::audio::stop();
+        if let Ok(mut g) = status.audio_active.lock() {
+            *g = false;
+        }
         if let Some((mut child, _)) = decoder.take() {
             let _ = child.kill();
             let _ = child.wait();

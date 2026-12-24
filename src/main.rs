@@ -11,8 +11,10 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 
+mod audio;
 mod caststream;
 mod gui;
+mod text;
 
 const NS_DEVICEAUTH: &str = "urn:x-cast:com.google.cast.tp.deviceauth";
 
@@ -438,6 +440,22 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
     };
     let mut w = StreamOwned::new(conn, tls);
     log_line(&format!("== TLS handshake ok with {peer}"));
+
+    // nothing is served until the user accepts this device
+    let auto = std::env::var("CAST_AUTO_ACCEPT").ok().as_deref() == Some("1");
+    if !auto {
+        let label = format!("جهاز على الشبكة من {peer}");
+        let shared = { st.lock().unwrap().shared.clone() };
+        let accepted = shared.ask(label);
+        if !accepted {
+            log_line(&format!("== device {peer} rejected by the user"));
+            let _ = w.sock.shutdown(std::net::Shutdown::Both);
+            shared.set(gui::UiState::Waiting, "");
+            return;
+        }
+        log_line(&format!("== device {peer} accepted by the user"));
+        shared.set(gui::UiState::Connecting, "a device is connecting");
+    }
     loop {
         let mut lenbuf = [0u8; 4];
         if let Err(e) = w.read_exact(&mut lenbuf) {
@@ -679,16 +697,18 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                 let t = v["type"].as_str().unwrap_or("").to_string();
                 log_line(&format!("== WEBRTC message type={t}"));
                 if t == "OFFER" {
-                    let (streams, indexes, ssrcs) = caststream::parse_offer(&v["offer"]);
+                    let plan = caststream::parse_offer(&v["offer"]);
                     log_line(&format!(
-                        "== OFFER: {} usable video stream(s): {:?}",
-                        streams.len(),
-                        streams
-                            .iter()
-                            .map(|s| format!("{}/{}pt ssrc={}", s.codec, s.payload_type, s.ssrc))
-                            .collect::<Vec<_>>()
+                        "== OFFER: video={:?} audio={:?} sendIndexes={:?}",
+                        plan.video
+                            .as_ref()
+                            .map(|s| format!("{}/{}pt ssrc={}", s.codec, s.payload_type, s.ssrc)),
+                        plan.audio
+                            .as_ref()
+                            .map(|s| format!("{}/{}pt ssrc={} {}Hz", s.codec, s.payload_type, s.ssrc, s.sample_rate)),
+                        plan.indexes
                     ));
-                    if let Some(stream) = streams.first().cloned() {
+                    if let Some(stream) = plan.video.clone() {
                         let (slot, status, stop) = {
                             let mut s = st.lock().unwrap();
                             // a new offer replaces the running session
@@ -700,13 +720,23 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                             (s.frame_slot.clone(), s.shared.clone(), stop)
                         };
                         status.set(gui::UiState::Connecting, "offer received, opening the media port");
-                        match caststream::start_session(stream, slot, status, stop) {
+                        match caststream::start_session(
+                            stream,
+                            plan.audio.clone(),
+                            slot,
+                            status,
+                            stop,
+                        ) {
                             Some(port) => {
-                                let answer =
-                                    caststream::build_answer(&v["seqNum"], &indexes, &ssrcs, port);
+                                let answer = caststream::build_answer(
+                                    &v["seqNum"],
+                                    &plan.indexes,
+                                    &plan.ssrcs,
+                                    port,
+                                );
                                 log_line(&format!(
                                     "== ANSWER sent: udpPort={} sendIndexes={:?}",
-                                    port, indexes
+                                    port, plan.indexes
                                 ));
                                 send_msg(&mut w, &me, &from, NS_WEBRTC, &answer.to_string());
                             }

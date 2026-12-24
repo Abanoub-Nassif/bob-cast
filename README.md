@@ -10,12 +10,14 @@ Arabic documentation: [README.ar.md](README.ar.md) · Download page: https://aba
 ## Status
 
 Linux build works end to end: discovery, connection, certificate device-auth, cast
-streaming receive (AES-128-CTR decryption, H.264 depacketization, decode, display).
+streaming receive (AES-128-CTR decryption, H.264 depacketization, decode, display) with
+the phone's audio decoded (opus or aac) and played on the default output.
 Windows and macOS builds are in progress.
 
 Known limits (honest list):
 
-- **No audio** yet — video only.
+- **Audio goes to the system default output** — there is no per-app device picker yet,
+  and the phone's volume keys only move the stream volume, not the system mixer.
 - **H.264 only** — VP8 (used by Chrome tab casting) is not supported.
 - **Certificate acceptance varies by sender.** Real phones normally trust the receiver's
   self-signed certificate on first use; some senders (desktop Chrome) reject it.
@@ -31,7 +33,9 @@ Known limits (honest list):
 3. **Mirroring** — on the `urn:x-cast:com.google.cast.webrtc` namespace the sender offers
    streams; we answer with a UDP port, receive RTP, decrypt each frame with AES-128-CTR
    (nonce = frame id in bytes 8..12, XORed with the `aesIvMask` from the offer), depacketize
-   H.264 and feed ffmpeg, which hands RGBA frames to the window.
+   H.264 and feed ffmpeg, which hands RGBA frames to the window. The offer's audio
+   stream has its own ssrc and AES key; its packets are decrypted the same way, wrapped
+   in Ogg (opus) or ADTS (aac) and decoded to PCM that the sound card plays.
 
 This is Cast Streaming, **not** WebRTC: no SDP, no ICE, no DTLS.
 

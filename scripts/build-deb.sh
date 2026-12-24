@@ -1,6 +1,6 @@
 #!/bin/bash
 set -eu
-VER=0.1.0
+VER=0.2.0
 PKG=/tmp/debpkg
 rm -rf "$PKG"
 mkdir -p "$PKG/DEBIAN" \
@@ -50,9 +50,11 @@ License: LGPL-2.1-or-later
  Configure: --disable-everything --disable-programs --enable-ffmpeg --disable-doc
   --disable-network --disable-autodetect --disable-x86asm --disable-debug
   --disable-iconv --disable-zlib --disable-shared --enable-static --enable-small
-  --enable-decoder=h264 --enable-parser=h264 --enable-demuxer=h264
-  --enable-encoder=rawvideo --enable-muxer=rawvideo
-  --enable-filter=scale,pad,format --enable-swscale --enable-avfilter
+  --enable-decoder=h264,opus,aac --enable-parser=h264,aac
+  --enable-demuxer=h264,ogg,aac --enable-encoder=rawvideo,opus,aac,pcm_s16le
+  --enable-muxer=rawvideo,pcm_s16le,ogg,adts
+  --enable-filter=scale,pad,format,format_black,aresample,anull
+  --enable-swscale --enable-swresample --enable-avfilter
   --enable-protocol=pipe,file --enable-pthreads --extra-ldflags=-static
 EOF
 
@@ -64,7 +66,7 @@ Section: net
 Priority: optional
 Architecture: amd64
 Installed-Size: $SIZE_KB
-Depends: libc6 (>= 2.31), libgcc-s1
+Depends: libc6 (>= 2.31), libgcc-s1, libasound2 | libasound2t64
 Maintainer: Abanoub Nassif <abanoub@localhost>
 Homepage: https://github.com/Abanoub-Nassif/instinct-cast
 Description: Receive phone screen casts on your computer

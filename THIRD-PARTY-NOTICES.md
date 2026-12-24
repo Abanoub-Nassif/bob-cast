@@ -18,15 +18,18 @@
   --disable-doc --disable-network --disable-autodetect --disable-x86asm \
   --disable-debug --disable-iconv --disable-zlib --disable-shared --enable-static \
   --enable-small \
-  --enable-decoder=h264 --enable-parser=h264 --enable-demuxer=h264 \
-  --enable-encoder=rawvideo --enable-muxer=rawvideo \
-  --enable-filter=scale,pad,format --enable-swscale --enable-avfilter \
+  --enable-decoder=h264,opus,aac --enable-parser=h264,aac \
+  --enable-demuxer=h264,ogg,aac \
+  --enable-encoder=rawvideo,opus,aac,pcm_s16le \
+  --enable-muxer=rawvideo,pcm_s16le,ogg,adts \
+  --enable-filter=scale,pad,format,format_black,aresample,anull \
+  --enable-swscale --enable-swresample --enable-avfilter \
   --enable-protocol=pipe,file \
   --enable-pthreads \
   --extra-ldflags="-static"
 ```
 
-The resulting binary is statically linked and about 3.5 MB.
+The resulting binary is statically linked and about 4.2 MB.
 
 If you prefer to use the ffmpeg already installed on your system, delete the bundled binary
 and point `CAST_FFMPEG` at the system one.
