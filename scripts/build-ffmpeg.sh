@@ -5,7 +5,7 @@
 set -euo pipefail
 
 VERSION="${FFMPEG_VERSION:-8.1.3}"
-WORK="${WORK:-/tmp/instinct-cast-ffmpeg}"
+WORK="${WORK:-/tmp/bob-cast-ffmpeg}"
 OUT="${OUT:-$(cd "$(dirname "$0")/.." && pwd)/dist/ffmpeg-min}"
 
 mkdir -p "$WORK" "$(dirname "$OUT")"

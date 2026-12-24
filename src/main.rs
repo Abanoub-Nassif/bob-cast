@@ -792,7 +792,7 @@ fn run_gui(
     };
     let sh = shared.clone();
     let res = eframe::run_native(
-        "Instinct Cast",
+        "Bob Cast",
         options,
         Box::new(move |_cc| Ok(Box::new(gui::App::new(sh)))),
     );
@@ -807,7 +807,7 @@ fn run_gui(
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let mut name = "Instinct Cast".to_string();
+    let mut name = "Bob Cast".to_string();
     let mut port: u16 = 8009;
     let mut decode = false;
     let mut i = 1;
@@ -867,8 +867,8 @@ fn main() {
 
     let ip = local_ip().unwrap_or(IpAddr::from([127, 0, 0, 1]));
     let daemon = ServiceDaemon::new().expect("mdns daemon");
-    let instance = format!("InstinctCast-{}", &device_id[..6]);
-    let host = format!("instinctcast-{}.local.", &device_id[..6]);
+    let instance = format!("BobCast-{}", &device_id[..6]);
+    let host = format!("bobcast-{}.local.", &device_id[..6]);
     let mut props: HashMap<String, String> = HashMap::new();
     props.insert("id".into(), device_id.clone());
     props.insert("md".into(), "Chromecast".into());
@@ -927,7 +927,7 @@ fn main() {
     log_line(&format!("== listening for CASTV2 on 0.0.0.0:{port}"));
     println!();
     println!("======================================================");
-    println!("  Instinct Cast - شغال");
+    println!("  Bob Cast - شغال");
     println!("  الاسم اللي هيظهر على الموبايل: {name}");
     println!("  الخطوات: افتح بث الشاشة / Cast على الموبايل واختار الاسم ده");
     println!("  سيب الشاشة دي مفتوحة. للإيقاف: Ctrl+C");

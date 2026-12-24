@@ -1,11 +1,11 @@
-# Instinct Cast
+# Bob Cast
 
 Turn any computer into a **Chromecast-style screen receiver**: your phone sees it in the
 screen-cast / "Cast" list next to the TV, you tap it, and the phone's screen appears in a
 window on the computer — fullscreen with one click. No cable, no app on the phone, no
 internet, no cloud. Everything stays on your LAN.
 
-Arabic documentation: [README.ar.md](README.ar.md) · Download page: https://abanoub-nassif.github.io/instinct-cast/
+Arabic documentation: [README.ar.md](README.ar.md) · Download page: https://abanoub-nassif.github.io/bob-cast/
 
 ## Status
 
@@ -45,7 +45,7 @@ Requires Rust 1.80+ and `openssl` on the build machine.
 
 ```bash
 cargo build --release
-./target/release/cast-spike --name "Instinct Cast (PC)"
+./target/release/cast-spike --name "Bob Cast (PC)"
 ```
 
 Runtime requirements on Linux:
@@ -74,8 +74,8 @@ node mirror-sender.js   # mirroring path
 
 ```bash
 ./scripts/build-ffmpeg.sh      # builds the minimal LGPL ffmpeg used by the packages
-./scripts/build-deb.sh         # -> dist/instinct-cast_<version>_amd64.deb
-./scripts/build-appimage.sh    # -> dist/InstinctCast-x86_64.AppImage (needs appimagetool)
+./scripts/build-deb.sh         # -> dist/bob-cast_<version>_amd64.deb
+./scripts/build-appimage.sh    # -> dist/BobCast-x86_64.AppImage (needs appimagetool)
 ```
 
 The `.deb` installs the app, the bundled ffmpeg, the desktop entry and the icon, so it

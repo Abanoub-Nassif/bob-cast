@@ -185,8 +185,8 @@ pub(crate) fn ffmpeg_path() -> String {
     if let Ok(p) = std::env::var("CAST_FFMPEG") {
         return p;
     }
-    // .deb layout: everything bundled under /usr/lib/instinct-cast
-    let deb_path = "/usr/lib/instinct-cast/ffmpeg";
+    // .deb layout: everything bundled under /usr/lib/bob-cast
+    let deb_path = "/usr/lib/bob-cast/ffmpeg";
     if std::path::Path::new(deb_path).exists() {
         return deb_path.to_string();
     }

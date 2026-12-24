@@ -1,16 +1,16 @@
-# Instinct Cast — بث شاشة الموبايل على الكمبيوتر
+# Bob Cast — بث شاشة الموبايل على الكمبيوتر
 
 برنامج مجاني مفتوح المصدر بيخلّي الكمبيوتر يظهر في قايمة **بث الشاشة / Cast** على الموبايل
 زي التلفزيون بالظبط، ويستقبل البث ويعرضه في نافذة ملء الشاشة. من غير كابل، ومن غير أي
 تطبيق على الموبايل، ومن غير إنترنت.
 
-صفحة التحميل: https://abanoub-nassif.github.io/instinct-cast/
+صفحة التحميل: https://abanoub-nassif.github.io/bob-cast/
 
 ## التشغيل (لينكس)
 
 ```bash
-chmod +x InstinctCast-x86_64.AppImage
-./InstinctCast-x86_64.AppImage
+chmod +x BobCast-x86_64.AppImage
+./BobCast-x86_64.AppImage
 ```
 
 لو ظهر خطأ FUSE: `sudo apt install libfuse2` أو شغّله بـ `--appimage-extract-and-run`.

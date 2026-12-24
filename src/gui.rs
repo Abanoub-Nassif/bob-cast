@@ -826,7 +826,7 @@ impl eframe::App for App {
         }
         self.draw_text(
             &painter,
-            "مفتوح المصدر · Instinct Cast",
+            "مفتوح المصدر · Bob Cast",
             12.0,
             Weight::Regular,
             TEXT_3,
@@ -838,7 +838,7 @@ impl eframe::App for App {
             let r = Rect::from_center_size(screen.center(), Vec2::new(420.0, 200.0));
             painter.rect_filled(r, Rounding::same(22.0), Color32::from_rgb(0x12, 0x17, 0x20));
             painter.rect_stroke(r, Rounding::same(22.0), Stroke::new(1.0, CARD_STROKE));
-            self.draw_text(&painter, "Instinct Cast", 22.0, Weight::Bold, TEXT_MAIN,
+            self.draw_text(&painter, "Bob Cast", 22.0, Weight::Bold, TEXT_MAIN,
                 Pos2::new(r.center().x, r.top() + 44.0), Align2::CENTER_CENTER);
             self.draw_text(&painter, "استقبال بث الشاشة من الموبايل", 15.0, Weight::Regular, TEXT_2,
                 Pos2::new(r.center().x, r.top() + 84.0), Align2::CENTER_CENTER);

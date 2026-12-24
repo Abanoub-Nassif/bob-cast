@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="${OUT:-$ROOT/dist/InstinctCast-x86_64.AppImage}"
+OUT="${OUT:-$ROOT/dist/BobCast-x86_64.AppImage}"
 APPDIR="$(mktemp -d)/AppDir"
 FFMPEG="${FFMPEG:-$(command -v ffmpeg || true)}"
 
@@ -30,18 +30,18 @@ exec "$HERE/usr/bin/cast-receiver" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"
 
-cat > "$APPDIR/instinct-cast.desktop" <<'EOF'
+cat > "$APPDIR/bob-cast.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=Instinct Cast
+Name=Bob Cast
 Comment=Receive phone screen casts on this computer
 Exec=cast-receiver
-Icon=instinct-cast
+Icon=bob-cast
 Categories=Network;AudioVideo;
 Terminal=false
 EOF
 
-cp "$ROOT/site/assets/app-icon.png" "$APPDIR/instinct-cast.png"
+cp "$ROOT/site/assets/app-icon.png" "$APPDIR/bob-cast.png"
 
 mkdir -p "$(dirname "$OUT")"
 ARCH=x86_64 appimagetool "$APPDIR" "$OUT"

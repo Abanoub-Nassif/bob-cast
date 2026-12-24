@@ -5,7 +5,7 @@
 - Component: a **minimal ffmpeg build** (decoder + rawvideo output only), version **8.1.3**.
 - License: **LGPL-2.1-or-later**. It is built **without** `--enable-gpl` and without any
   GPL-only library, so the GPL does not apply to it or to the packages that ship it.
-- It is shipped as a **separate executable** (`/usr/lib/instinct-cast/ffmpeg` in the .deb,
+- It is shipped as a **separate executable** (`/usr/lib/bob-cast/ffmpeg` in the .deb,
   `usr/bin/ffmpeg` inside the AppImage) that the application runs as a child process over a
   pipe. It is not linked into the application, so this repository's MIT license is unaffected.
 - Source: <https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz>
