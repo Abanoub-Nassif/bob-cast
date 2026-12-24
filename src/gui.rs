@@ -83,6 +83,8 @@ pub struct Shared {
     pub reannounce: Mutex<u32>,
     /// a device is waiting for the user's answer: (peer label, reply channel)
     pub asking: Mutex<Option<(String, std::sync::mpsc::Sender<bool>)>>,
+    /// serialises approval dialogs: one device at a time
+    ask_gate: Mutex<()>,
 }
 
 impl Shared {
@@ -99,6 +101,7 @@ impl Shared {
             stop_requested: Mutex::new(false),
             reannounce: Mutex::new(0),
             asking: Mutex::new(None),
+            ask_gate: Mutex::new(()),
         })
     }
     pub fn set(&self, s: UiState, detail: impl Into<String>) {
@@ -107,6 +110,9 @@ impl Shared {
     }
     /// Block the caller until the user accepts or rejects the device.
     pub fn ask(&self, peer: String) -> bool {
+        // only one approval dialog at a time: a second device waits its turn
+        // instead of stealing the pending prompt
+        let _gate = self.ask_gate.lock().unwrap_or_else(|e| e.into_inner());
         let (tx, rx) = std::sync::mpsc::channel();
         *self.asking.lock().unwrap() = Some((peer.clone(), tx));
         self.set(UiState::Asking, peer);
@@ -168,6 +174,59 @@ impl App {
     }
 
     /// Draw a line of text; `anchor` is where the text box sits.
+    /// Right-aligned text that wraps to the given width, so a long status line
+    /// can never run out of the panel.
+    fn draw_text_wrapped(
+        &mut self,
+        painter: &egui::Painter,
+        s: &str,
+        px: f32,
+        weight: Weight,
+        color: Color32,
+        right_x: f32,
+        max_w: f32,
+        top_y: f32,
+        max_lines: usize,
+    ) -> Vec2 {
+        let words: Vec<&str> = s.split_whitespace().collect();
+        if words.is_empty() {
+            return Vec2::ZERO;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut truncated = false;
+        for w in words {
+            let candidate = if cur.is_empty() {
+                w.to_string()
+            } else {
+                format!("{cur} {w}")
+            };
+            let wpx = self.text_bitmap(&candidate, px, weight, color).width as f32;
+            if wpx <= max_w || cur.is_empty() {
+                cur = candidate;
+            } else if lines.len() + 1 < max_lines {
+                lines.push(cur);
+                cur = w.to_string();
+            } else {
+                truncated = true;
+                break;
+            }
+        }
+        if !cur.is_empty() {
+            if truncated {
+                cur.push('…');
+            }
+            lines.push(cur);
+        }
+        let line_h = px * 1.5;
+        let mut y = top_y + line_h / 2.0;
+        for l in &lines {
+            self.draw_text(painter, l, px, weight, color, Pos2::new(right_x, y), Align2::RIGHT_CENTER);
+            y += line_h;
+        }
+        Vec2::new(max_w, line_h * lines.len() as f32)
+    }
+
     fn draw_text(
         &mut self,
         painter: &egui::Painter,
@@ -325,25 +384,26 @@ impl eframe::App for App {
             UiState::Connected => ("متصل بالموبايل", OK, OK),
             UiState::Error => ("الاتصال اتقطع", DANGER, DANGER),
         };
+        // app mark (24x24) at the right edge, then 10px, then the name: RTL order,
+        // laid out from the mark's own edge so nothing can overlap
+        let mark = Rect::from_min_size(
+            Pos2::new(title_rect.right() - 24.0, title_rect.center().y - 12.0),
+            Vec2::new(24.0, 24.0),
+        );
+        painter.rect_filled(mark, Rounding::same(7.0), OK);
+        painter.rect_filled(
+            Rect::from_center_size(mark.center(), Vec2::new(12.0, 9.0)),
+            Rounding::same(2.5),
+            BG_TOP,
+        );
         self.draw_text(
             &painter,
-            "بث الشاشة",
+            "Bob Cast",
             26.0,
             Weight::Bold,
             TEXT_MAIN,
-            Pos2::new(title_rect.right(), title_rect.center().y),
+            Pos2::new(mark.left() - 10.0, title_rect.center().y),
             Align2::RIGHT_CENTER,
-        );
-        // app mark
-        let mark = Rect::from_center_size(
-            Pos2::new(title_rect.right() - 116.0, title_rect.center().y),
-            Vec2::new(34.0, 34.0),
-        );
-        painter.rect_filled(mark, Rounding::same(9.0), OK);
-        painter.rect_filled(
-            Rect::from_center_size(mark.center(), Vec2::new(16.0, 12.0)),
-            Rounding::same(3.0),
-            BG_TOP,
         );
 
         let cap_w = 190.0;
@@ -561,14 +621,16 @@ impl eframe::App for App {
             Align2::RIGHT_TOP,
         );
         y += 46.0;
-        let desc_size = self.draw_text(
+        let desc_size = self.draw_text_wrapped(
             &painter,
             desc,
             15.0,
             Weight::Regular,
             TEXT_2,
-            Pos2::new(px_right, y),
-            Align2::RIGHT_TOP,
+            px_right,
+            (px_right - px_left).max(80.0),
+            y,
+            2,
         );
         y += desc_size.y.max(22.0) + 22.0;
 
@@ -835,6 +897,7 @@ impl eframe::App for App {
         );
 
         if self.about_open {
+            painter.rect_filled(screen, Rounding::ZERO, Color32::from_rgba_unmultiplied(3, 5, 9, 190));
             let r = Rect::from_center_size(screen.center(), Vec2::new(420.0, 200.0));
             painter.rect_filled(r, Rounding::same(22.0), Color32::from_rgb(0x12, 0x17, 0x20));
             painter.rect_stroke(r, Rounding::same(22.0), Stroke::new(1.0, CARD_STROKE));
@@ -899,8 +962,17 @@ impl eframe::App for App {
             let r_resp = ui_interact(ctx, reject, egui::Id::new("reject"));
             painter.rect_filled(accept, Rounding::same(RADIUS_BTN), if a_resp.hovered() { Color32::from_rgb(0x3A, 0xD8, 0x68) } else { OK });
             self.draw_text(&painter, "قبول", 16.0, Weight::SemiBold, Color32::from_rgb(0x06, 0x0A, 0x0F), accept.center(), Align2::CENTER_CENTER);
-            painter.rect_filled(reject, Rounding::same(RADIUS_BTN), if r_resp.hovered() { Color32::from_rgb(0xFF, 0x5A, 0x50) } else { DANGER });
-            self.draw_text(&painter, "رفض", 16.0, Weight::SemiBold, Color32::WHITE, reject.center(), Align2::CENTER_CENTER);
+            painter.rect_filled(
+                reject,
+                Rounding::same(RADIUS_BTN),
+                if r_resp.hovered() {
+                    Color32::from_rgba_unmultiplied(0xFF, 0x45, 0x3A, 28)
+                } else {
+                    Color32::TRANSPARENT
+                },
+            );
+            painter.rect_stroke(reject, Rounding::same(RADIUS_BTN), Stroke::new(1.6, DANGER));
+            self.draw_text(&painter, "رفض", 16.0, Weight::SemiBold, DANGER, reject.center(), Align2::CENTER_CENTER);
             if a_resp.clicked() {
                 self.shared.answer_ask(true);
             }

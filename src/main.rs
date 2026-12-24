@@ -126,11 +126,12 @@ impl CastMessage {
                 }
                 2 => {
                     let len = read_varint(buf, &mut pos)? as usize;
-                    if pos + len > buf.len() {
+                    let end = pos.checked_add(len)?;
+                    if end > buf.len() {
                         return None;
                     }
-                    let data = &buf[pos..pos + len];
-                    pos += len;
+                    let data = &buf[pos..end];
+                    pos = end;
                     match field {
                         2 => m.source_id = String::from_utf8_lossy(data).to_string(),
                         3 => m.destination_id = String::from_utf8_lossy(data).to_string(),
@@ -141,10 +142,16 @@ impl CastMessage {
                     }
                 }
                 5 => {
-                    pos += 4;
+                    pos = pos.checked_add(4)?;
+                    if pos > buf.len() {
+                        return None;
+                    }
                 }
                 1 => {
-                    pos += 8;
+                    pos = pos.checked_add(8)?;
+                    if pos > buf.len() {
+                        return None;
+                    }
                 }
                 _ => return None,
             }
@@ -160,6 +167,60 @@ fn now_ms() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0)
+}
+
+static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// --auto-accept: skips the approval dialog. Only for scripted tests, and it says
+/// so loudly at startup.
+static AUTO_ACCEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn verbose() -> bool {
+    VERBOSE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Escape control characters so one log line stays one log line.
+fn sanitize(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Key material must never reach a log: hide the value of every aes* field.
+fn redact(s: &str) -> String {
+    let mut out = s.to_string();
+    for field in ["\"aesKey\"", "\"aesIvMask\"", "\"aesKeyMask\""] {
+        let mut search = 0usize;
+        while let Some(rel) = out[search..].find(field) {
+            let after_field = search + rel + field.len();
+            let bytes = out.as_bytes();
+            let mut i = after_field;
+            while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b':') {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'"' {
+                let vstart = i + 1;
+                let mut vend = vstart;
+                while vend < bytes.len() && bytes[vend] != b'"' {
+                    vend += 1;
+                }
+                out.replace_range(vstart..vend, "***");
+                search = vstart + 3;
+            } else {
+                search = after_field;
+            }
+        }
+    }
+    out
 }
 
 fn log_line(s: &str) {
@@ -221,7 +282,9 @@ fn send_msg(w: &mut TlsStream, source: &str, dest: &str, ns: &str, payload: &str
         log_line(&format!("!! write error: {e}"));
     }
     let _ = w.flush();
-    log_line(&format!(">> [{} -> {}] ns={} {}", source, dest, ns, payload));
+    if verbose() {
+        log_line(&format!(">> [{} -> {}] ns={} {}", source, dest, ns, redact(&sanitize(&payload))));
+    }
 }
 
 fn app_json(a: &AppEntry) -> Value {
@@ -314,6 +377,48 @@ fn ffmpeg_path() -> String {
 
 // ---------------------------------------------------------------- identity
 
+/// ~/.local/share/bob-cast (or $XDG_DATA_HOME/bob-cast), created 0700.
+fn identity_dir() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let dir = base.join("bob-cast");
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    dir
+}
+
+fn identity_paths() -> (String, String) {
+    let dir = identity_dir();
+    (
+        dir.join("receiver-key.pem").to_string_lossy().to_string(),
+        dir.join("receiver-cert.pem").to_string_lossy().to_string(),
+    )
+}
+
+/// Write a file only if nothing is there yet, with 0600 from the first byte.
+fn write_private(path: &str, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(data)?;
+    f.sync_all().ok();
+    Ok(())
+}
+
 /// Device certificate + key. Generated in-process (RSA 2048, self-signed) and reused
 /// across runs so a phone that trusted the device keeps trusting it.
 fn load_or_create_identity(key_path: &str, cert_path: &str, device_id: &str) -> (Vec<u8>, Vec<u8>) {
@@ -356,9 +461,11 @@ fn load_or_create_identity(key_path: &str, cert_path: &str, device_id: &str) -> 
     let cert = params.self_signed(&key_pair).expect("self signed");
     let cert_pem = cert.pem();
 
-    let _ = std::fs::write(key_path, key_pem.as_bytes());
-    let _ = std::fs::write(cert_path, cert_pem.as_bytes());
+    // create_new: an existing file is never followed or overwritten
+    let _ = write_private(key_path, key_pem.as_bytes());
+    let _ = write_private(cert_path, cert_pem.as_bytes());
     let _ = set_private_perms(key_path);
+    let _ = set_private_perms(cert_path);
 
     (cert.der().to_vec(), key_pkcs8)
 }
@@ -383,11 +490,12 @@ fn decode_auth_challenge(buf: &[u8]) -> Option<Vec<u8>> {
         let wire = (key & 7) as u8;
         if wire == 2 {
             let len = read_varint(buf, &mut pos)? as usize;
-            if pos + len > buf.len() {
+            let end = pos.checked_add(len)?;
+            if end > buf.len() {
                 return None;
             }
-            let data = buf[pos..pos + len].to_vec();
-            pos += len;
+            let data = buf[pos..end].to_vec();
+            pos = end;
             if field == 1 {
                 return Some(data);
             }
@@ -424,12 +532,20 @@ fn sign_sha256(pkcs8: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
 // ---------------------------------------------------------------- session
 
 fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State>>) {
-    let peer = tls.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+    let Some(peer_addr) = tls.peer_addr().ok() else {
+        log_line("!! connection without a peer address, dropping it");
+        return;
+    };
+    let peer = peer_addr.to_string();
+    let peer_ip = Some(peer_addr.ip());
+    // a silent peer must not hold a slot forever
+    let _ = tls.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+    let _ = tls.set_write_timeout(Some(std::time::Duration::from_secs(10)));
     log_line(&format!("== TCP connect from {peer}"));
     println!(">> device connected from {peer}");
     {
-        let s = st.lock().unwrap();
-        s.shared.set(gui::UiState::Connecting, "a device is connecting");
+        let s = st.lock().unwrap_or_else(|e| e.into_inner());
+        s.shared.set(gui::UiState::Connecting, "جهاز بيتصل دلوقتي");
     }
     let conn = match ServerConnection::new(cfg) {
         Ok(c) => c,
@@ -442,10 +558,10 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
     log_line(&format!("== TLS handshake ok with {peer}"));
 
     // nothing is served until the user accepts this device
-    let auto = std::env::var("CAST_AUTO_ACCEPT").ok().as_deref() == Some("1");
+    let auto = AUTO_ACCEPT.load(std::sync::atomic::Ordering::Relaxed);
     if !auto {
         let label = format!("جهاز على الشبكة من {peer}");
-        let shared = { st.lock().unwrap().shared.clone() };
+        let shared = { st.lock().unwrap_or_else(|e| e.into_inner()).shared.clone() };
         let accepted = shared.ask(label);
         if !accepted {
             log_line(&format!("== device {peer} rejected by the user"));
@@ -454,7 +570,7 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
             return;
         }
         log_line(&format!("== device {peer} accepted by the user"));
-        shared.set(gui::UiState::Connecting, "a device is connecting");
+        shared.set(gui::UiState::Connecting, "جهاز بيتصل دلوقتي");
     }
     loop {
         let mut lenbuf = [0u8; 4];
@@ -480,10 +596,15 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
             }
         };
         let payload = msg.payload_utf8.clone().unwrap_or_default();
-        log_line(&format!(
-            "<< [{} -> {}] ns={} {}",
-            msg.source_id, msg.destination_id, msg.namespace, payload
-        ));
+        if verbose() {
+            log_line(&format!(
+                "<< [{} -> {}] ns={} {}",
+                msg.source_id,
+                msg.destination_id,
+                msg.namespace,
+                redact(&sanitize(&payload))
+            ));
+        }
         let from = msg.source_id.clone();
         let me = msg.destination_id.clone();
         // reply as the id the sender addressed us by (receiver-0, receiver-<uuid>, or a transport)
@@ -501,7 +622,7 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                 ));
                 println!(">> بيتم التصادق على الشهادة (device auth)...");
                 let (cert, key) = {
-                    let s = st.lock().unwrap();
+                    let s = st.lock().unwrap_or_else(|e| e.into_inner());
                     (s.device_cert_der.clone(), s.device_key_pkcs8.clone())
                 };
                 let mut to_sign = challenge.clone();
@@ -555,7 +676,7 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                 match t.as_str() {
                     "GET_STATUS" => {
                         let body = {
-                            let s = st.lock().unwrap();
+                            let s = st.lock().unwrap_or_else(|e| e.into_inner());
                             receiver_status(&s, rid)
                         };
                         send_msg(&mut w, &me, &from, NS_RECEIVER, &body);
@@ -563,7 +684,7 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                     "LAUNCH" => {
                         let app_id = v["appId"].as_str().unwrap_or("").to_string();
                         let (body, transport) = {
-                            let mut s = st.lock().unwrap();
+                            let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
                             // a real device replaces whatever is running when a new LAUNCH arrives
                             s.apps.clear();
                             s.media.clear();
@@ -591,7 +712,7 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                             let connect = json!({"type": "CONNECT"}).to_string();
                             send_msg(&mut w, &transport, &from, NS_CONNECTION, &connect);
                             let body = {
-                                let s = st.lock().unwrap();
+                                let s = st.lock().unwrap_or_else(|e| e.into_inner());
                                 media_status(None, vec![])
                             };
                             send_msg(&mut w, &transport, &from, NS_MEDIA, &body);
@@ -599,7 +720,7 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                     }
                     "STOP" => {
                         let body = {
-                            let mut s = st.lock().unwrap();
+                            let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
                             s.apps.clear();
                             s.media.clear();
                             log_line("== STOP app");
@@ -609,7 +730,7 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                     }
                     "SET_VOLUME" => {
                         let body = {
-                            let s = st.lock().unwrap();
+                            let s = st.lock().unwrap_or_else(|e| e.into_inner());
                             receiver_status(&s, rid)
                         };
                         send_msg(&mut w, &me, &from, NS_RECEIVER, &body);
@@ -638,7 +759,7 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                 match t.as_str() {
                     "GET_STATUS" => {
                         let body = {
-                            let s = st.lock().unwrap();
+                            let s = st.lock().unwrap_or_else(|e| e.into_inner());
                             let entries: Vec<Value> = s.media.iter().map(media_entry_json).collect();
                             media_status(rid, entries)
                         };
@@ -652,7 +773,7 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                             .to_string();
                         let duration = v["media"]["duration"].as_f64().unwrap_or(0.0);
                         let (body, decode) = {
-                            let mut s = st.lock().unwrap();
+                            let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
                             s.next_media_session += 1;
                             let msid = s.next_media_session;
                             s.media = vec![MediaEntry {
@@ -673,7 +794,7 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                     }
                     "PLAY" | "PAUSE" | "STOP" | "SEEK" => {
                         let body = {
-                            let mut s = st.lock().unwrap();
+                            let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(m) = s.media.first_mut() {
                                 match t.as_str() {
                                     "PAUSE" => m.player_state = "PAUSED".to_string(),
@@ -710,7 +831,7 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                     ));
                     if let Some(stream) = plan.video.clone() {
                         let (slot, status, stop) = {
-                            let mut s = st.lock().unwrap();
+                            let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
                             // a new offer replaces the running session
                             if let Some(prev) = s.stream_stop.take() {
                                 prev.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -719,13 +840,14 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                             s.stream_stop = Some(stop.clone());
                             (s.frame_slot.clone(), s.shared.clone(), stop)
                         };
-                        status.set(gui::UiState::Connecting, "offer received, opening the media port");
+                        status.set(gui::UiState::Connecting, "وصل طلب البث، بفتح منفذ الميديا");
                         match caststream::start_session(
                             stream,
                             plan.audio.clone(),
                             slot,
                             status,
                             stop,
+                            peer_ip,
                         ) {
                             Some(port) => {
                                 let answer = caststream::build_answer(
@@ -831,6 +953,12 @@ fn main() {
                 }
             }
             "--decode" => decode = true,
+            "--auto-accept" => {
+                AUTO_ACCEPT.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            "--verbose" | "-v" => {
+                VERBOSE.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             _ => {}
         }
         i += 1;
@@ -853,9 +981,8 @@ fn main() {
     // Real cast devices present an RSA certificate, and the sender's device-auth step
     // makes the device sign a challenge with that key. Generate it in-process so the
     // binary has no runtime dependency on the openssl CLI (needed for Windows/macOS).
-    let key_path = "/tmp/cast-receiver-key.pem";
-    let cert_path = "/tmp/cast-receiver-cert.pem";
-    let (cert_der_bytes, key_pkcs8) = load_or_create_identity(key_path, cert_path, &device_id);
+    let (key_path, cert_path) = identity_paths();
+    let (cert_der_bytes, key_pkcs8) = load_or_create_identity(&key_path, &cert_path, &device_id);
     let cert_pem = std::fs::read(cert_path).expect("read cert");
     let key_pem = std::fs::read(key_path).expect("read key");
     let certs: Vec<CertificateDer> = rustls_pemfile::certs(&mut &cert_pem[..])
@@ -923,7 +1050,7 @@ fn main() {
     let listener = match TcpListener::bind(("0.0.0.0", port)) {
         Ok(l) => l,
         Err(e) => {
-            shared.set(gui::UiState::Error, format!("port {port} is busy: {e}"));
+            shared.set(gui::UiState::Error, format!("المنفذ {port} مشغول: {e}"));
             log_line(&format!("!! cannot bind port {port}: {e}"));
             run_gui(shared.clone(), tls_cfg.clone(), state.clone(), port, name.clone());
             return;
@@ -932,6 +1059,9 @@ fn main() {
     log_line(&format!("== listening for CASTV2 on 0.0.0.0:{port}"));
     println!();
     println!("======================================================");
+    if AUTO_ACCEPT.load(std::sync::atomic::Ordering::Relaxed) {
+        println!("  !! تحذير: --auto-accept شغال — أي جهاز على الشبكة هيتقبل من غير موافقة");
+    }
     println!("  Bob Cast - شغال");
     println!("  الاسم اللي هيظهر على الموبايل: {name}");
     println!("  الخطوات: افتح بث الشاشة / Cast على الموبايل واختار الاسم ده");
@@ -942,12 +1072,24 @@ fn main() {
         let cfg = tls_cfg.clone();
         let st = state.clone();
         std::thread::spawn(move || {
+            const MAX_CONNECTIONS: usize = 4;
+            let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             for stream in listener.incoming() {
                 match stream {
                     Ok(s) => {
+                        if live.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MAX_CONNECTIONS {
+                            live.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                            log_line("!! too many connections, dropping this one");
+                            let _ = s.shutdown(std::net::Shutdown::Both);
+                            continue;
+                        }
                         let cfg = cfg.clone();
                         let st = st.clone();
-                        std::thread::spawn(move || handle_connection(s, cfg, st));
+                        let live = live.clone();
+                        std::thread::spawn(move || {
+                            handle_connection(s, cfg, st);
+                            live.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                        });
                     }
                     Err(e) => log_line(&format!("!! accept error: {e}")),
                 }

@@ -403,10 +403,7 @@ fn spawn_decoder(
     ])
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
-    .stderr(Stdio::from(
-        std::fs::File::create("/tmp/cast-audio-ffmpeg.log")
-            .unwrap_or_else(|_| std::fs::File::open("/dev/null").unwrap()),
-    ));
+    .stderr(Stdio::null());
     if let Some(libdir) = crate::caststream::bundled_lib_dir(&ff) {
         cmd.env("LD_LIBRARY_PATH", libdir);
     }

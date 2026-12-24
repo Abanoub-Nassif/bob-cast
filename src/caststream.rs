@@ -190,21 +190,12 @@ pub(crate) fn ffmpeg_path() -> String {
     if std::path::Path::new(deb_path).exists() {
         return deb_path.to_string();
     }
-    // AppImage / portable layout: next to the binary
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            for cand in ["ffmpeg", "bin/ffmpeg"] {
-                let p = dir.join(cand);
-                if p.exists() {
-                    return p.to_string_lossy().to_string();
-                }
-            }
-        }
-    }
+    // no "next to the binary" lookup: that directory can be user-writable
     if std::path::Path::new("/opt/instinct/media/bin/ffmpeg").exists() {
         return "/opt/instinct/media/bin/ffmpeg".to_string();
     }
-    "ffmpeg".to_string()
+    // never fall back to $PATH: the decoder is the one shipped in the package
+    "/usr/lib/bob-cast/ffmpeg".to_string()
 }
 
 /// Directory holding the shared libraries bundled with ffmpeg, if any.
@@ -245,11 +236,7 @@ fn spawn_decoder(slot: FrameSlot) -> Option<(Child, ChildStdin)> {
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::from(
-            std::fs::File::create("/tmp/cast-ffmpeg.log").unwrap_or_else(|_| {
-                std::fs::File::open("/dev/null").unwrap()
-            }),
-        ));
+        .stderr(Stdio::null());
     if let Some(libdir) = bundled_lib_dir(&ff) {
         cmd.env("LD_LIBRARY_PATH", libdir);
     }
@@ -259,14 +246,9 @@ fn spawn_decoder(slot: FrameSlot) -> Option<(Child, ChildStdin)> {
     std::thread::spawn(move || {
         let size = out_w * out_h * 4;
         let mut buf = vec![0u8; size];
-        let mut dumped = false;
         loop {
             match stdout.read_exact(&mut buf) {
                 Ok(()) => {
-                    if !dumped {
-                        dumped = true;
-                        dump_first_frame(&buf);
-                    }
                     if let Ok(mut g) = slot.lock() {
                         *g = Some(Frame {
                             width: out_w,
@@ -280,25 +262,6 @@ fn spawn_decoder(slot: FrameSlot) -> Option<(Child, ChildStdin)> {
         }
     });
     Some((child, stdin))
-}
-
-/// Save the first decoded frame so a headless run can prove the video arrived.
-fn dump_first_frame(rgba: &[u8]) {
-    let raw = "/tmp/cast-first-frame.rgba";
-    if std::fs::write(raw, rgba).is_err() {
-        return;
-    }
-    let _ = Command::new(ffmpeg_path())
-        .args([
-            "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "1280x720",
-            "-i", raw,
-            "-frames:v", "1",
-            "/tmp/cast-first-frame.png",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
 }
 
 /// Convert length-prefixed (AVCC) NAL units to Annex B, or pass Annex B through.
@@ -357,20 +320,21 @@ pub fn start_session(
     slot: FrameSlot,
     status: Arc<Shared>,
     stop: Arc<AtomicBool>,
+    peer_ip: Option<std::net::IpAddr>,
 ) -> Option<u16> {
     let socket = match UdpSocket::bind("0.0.0.0:0") {
         Ok(s) => s,
         Err(e) => {
-            status.set(UiState::Error, format!("could not open a UDP port: {e}"));
+            status.set(UiState::Error, format!("مش قادر أفتح منفذ الشبكة: {e}"));
             return None;
         }
     };
     let port = socket.local_addr().map(|a| a.port()).unwrap_or(0);
-    let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(150)));
 
     let mut decoder = spawn_decoder(slot.clone());
     if decoder.is_none() {
-        status.set(UiState::Error, "ffmpeg not found - it is needed to decode the video");
+        status.set(UiState::Error, "مش لاقي مشغل الفيديو (ffmpeg) جوه البرنامج");
     }
 
     // audio is optional: no output device must not stop the picture
@@ -422,6 +386,13 @@ pub fn start_session(
             }
             match socket.recv_from(&mut buf) {
                 Ok((n, addr)) => {
+                    // the media socket is open to the LAN: only the device that
+                    // controls this session may feed it
+                    if let Some(ip) = peer_ip {
+                        if addr.ip() != ip {
+                            continue;
+                        }
+                    }
                     last_data = Instant::now();
                     rtcp_addr = Some(addr);
                     if n < 12 + 7 {
@@ -512,7 +483,7 @@ pub fn start_session(
                     let payload = &pkt[19..];
 
                     // bound the per-frame bookkeeping: a LAN attacker controls max_packet
-                    if max_packet > 2000 {
+                    if max_packet > 400 {
                         continue;
                     }
                     let need_new = match &current {
@@ -562,7 +533,7 @@ pub fn start_session(
                                         eprintln!("[cast] decoded frame #{frames_ok} (packets={pkts}, frames_seen={frames_seen}, audio={audio_frames})");
                                     }
                                     if frames_ok == 1 {
-                                        status.set(UiState::Connected, "screen received");
+                                        status.set(UiState::Connected, "الشاشة وصلت");
                                     }
                                 }
                             }
@@ -573,7 +544,7 @@ pub fn start_session(
                 Err(_) => {
                     // timeout: report idle / dropped stream
                     if last_data.elapsed() > Duration::from_secs(4) {
-                        status.set(UiState::Error, "the stream stopped (phone disconnected or network dropped)");
+                        status.set(UiState::Error, "البث وقف — الموبايل فصل أو الشبكة قطعت");
                     }
                 }
             }

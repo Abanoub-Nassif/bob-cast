@@ -41,6 +41,14 @@ Known limits (honest list):
 
 This is Cast Streaming, **not** WebRTC: no SDP, no ICE, no DTLS.
 
+## Running flags
+
+- `--name "Bob Cast (PC)"` sets the name the phone sees in its cast list.
+- `--port 8009` changes the CASTV2 port.
+- `--verbose` prints every CASTV2 message, with key material redacted (`"aesKey":"***"`).
+- `--auto-accept` skips the per-connection approval dialog. Scripted tests only: any
+  device on the network is accepted, and the app says so at startup.
+
 ## Build
 
 Requires Rust 1.80+ and `openssl` on the build machine.
