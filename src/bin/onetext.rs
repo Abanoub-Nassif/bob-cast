@@ -23,8 +23,8 @@ fn main() {
             out.extend_from_slice(&[r, g, b]);
         }
     }
-    let mut f = std::fs::File::create("/tmp/one.ppm").unwrap();
+    let mut f = std::fs::File::create("/tmp/bob-cast-dev-one.ppm").unwrap();
     write!(f, "P6\n{} {}\n255\n", bmp.width, bmp.height).unwrap();
     f.write_all(&out).unwrap();
-    println!("/tmp/one.ppm {}x{}", bmp.width, bmp.height);
+    println!("/tmp/bob-cast-dev-one.ppm {}x{}", bmp.width, bmp.height);
 }

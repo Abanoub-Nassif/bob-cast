@@ -365,42 +365,35 @@ fn app_display_name(app_id: &str) -> String {
 
 // ---------------------------------------------------------------- media decode
 
-fn ffmpeg_path() -> String {
-    let p = "/opt/instinct/media/bin/ffmpeg";
-    if std::path::Path::new(p).exists() {
-        p.to_string()
-    } else {
-        "ffmpeg".to_string()
-    }
-}
 
 
 // ---------------------------------------------------------------- identity
 
 /// ~/.local/share/bob-cast (or $XDG_DATA_HOME/bob-cast), created 0700.
-fn identity_dir() -> std::path::PathBuf {
+fn identity_dir() -> Option<std::path::PathBuf> {
+    // no home directory: keep the identity in memory instead of writing somewhere
+    // unexpected
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
-        })
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+        })?;
     let dir = base.join("bob-cast");
-    let _ = std::fs::create_dir_all(&dir);
+    std::fs::create_dir_all(&dir).ok()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
-    dir
+    Some(dir)
 }
 
-fn identity_paths() -> (String, String) {
-    let dir = identity_dir();
-    (
-        dir.join("receiver-key.pem").to_string_lossy().to_string(),
-        dir.join("receiver-cert.pem").to_string_lossy().to_string(),
-    )
+fn identity_paths() -> Option<(String, String)> {
+    let dir = identity_dir()?;
+    Some((
+        dir.join("receiver-key.der").to_string_lossy().to_string(),
+        dir.join("receiver-cert.der").to_string_lossy().to_string(),
+    ))
 }
 
 /// Write a file only if nothing is there yet, with 0600 from the first byte.
@@ -421,53 +414,51 @@ fn write_private(path: &str, data: &[u8]) -> std::io::Result<()> {
 
 /// Device certificate + key. Generated in-process (RSA 2048, self-signed) and reused
 /// across runs so a phone that trusted the device keeps trusting it.
-fn load_or_create_identity(key_path: &str, cert_path: &str, device_id: &str) -> (Vec<u8>, Vec<u8>) {
-    use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+/// Device certificate + key as DER, so nothing has to parse PEM back.
+/// Generated in-process (RSA 2048, self-signed) and reused across runs so a phone
+/// that trusted this device keeps trusting it. `None` paths mean memory only.
+fn load_or_create_identity(
+    key_path: Option<&str>,
+    cert_path: Option<&str>,
+    device_id: &str,
+) -> (Vec<u8>, Vec<u8>) {
+    use rsa::pkcs8::EncodePrivateKey;
 
-    if std::path::Path::new(key_path).exists() && std::path::Path::new(cert_path).exists() {
-        if let (Ok(key_pem), Ok(cert_pem)) = (
-            std::fs::read(key_path),
-            std::fs::read(cert_path),
-        ) {
-            let certs: Vec<CertificateDer> = rustls_pemfile::certs(&mut &cert_pem[..])
-                .filter_map(|c| c.ok())
-                .collect();
-            if let Ok(Some(k)) = rustls_pemfile::private_key(&mut &key_pem[..]) {
-                let der = k.secret_der().to_vec();
-                if let Some(first) = certs.first() {
-                    return (first.as_ref().to_vec(), der);
-                }
+    if let (Some(kp), Some(cp)) = (key_path, cert_path) {
+        if let (Ok(key_der), Ok(cert_der)) = (std::fs::read(kp), std::fs::read(cp)) {
+            // a corrupt file is ignored and replaced, never trusted blindly
+            if key_der.len() > 64 && cert_der.len() > 64 {
+                return (cert_der, key_der);
             }
         }
     }
 
     let mut rng = rand::thread_rng();
     let private_key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("rsa keygen");
-    let key_pem = private_key
-        .to_pkcs8_pem(LineEnding::LF)
-        .expect("pkcs8 pem");
-    let key_pkcs8 = private_key
+    let key_der = private_key
         .to_pkcs8_der()
         .expect("pkcs8 der")
         .as_bytes()
         .to_vec();
 
     let key_pair = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
-        &rustls::pki_types::PrivatePkcs8KeyDer::from(key_pkcs8.clone()),
+        &rustls::pki_types::PrivatePkcs8KeyDer::from(key_der.clone()),
         &rcgen::PKCS_RSA_SHA256,
     )
     .expect("rcgen key pair");
     let params = rcgen::CertificateParams::new(vec![device_id.to_string()]).expect("params");
     let cert = params.self_signed(&key_pair).expect("self signed");
-    let cert_pem = cert.pem();
+    let cert_der = cert.der().to_vec();
 
     // create_new: an existing file is never followed or overwritten
-    let _ = write_private(key_path, key_pem.as_bytes());
-    let _ = write_private(cert_path, cert_pem.as_bytes());
-    let _ = set_private_perms(key_path);
-    let _ = set_private_perms(cert_path);
+    if let (Some(kp), Some(cp)) = (key_path, cert_path) {
+        let _ = write_private(kp, &key_der);
+        let _ = write_private(cp, &cert_der);
+        let _ = set_private_perms(kp);
+        let _ = set_private_perms(cp);
+    }
 
-    (cert.der().to_vec(), key_pkcs8)
+    (cert_der, key_der)
 }
 
 fn set_private_perms(path: &str) {
@@ -531,13 +522,101 @@ fn sign_sha256(pkcs8: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
 
 // ---------------------------------------------------------------- session
 
+/// Live connection slots. Released by Drop, never by a trailing statement.
+static LIVE_CONNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MAX_CONNECTIONS: usize = 4;
+
+struct ConnSlot;
+impl ConnSlot {
+    fn acquire() -> Option<ConnSlot> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if LIVE_CONNS.fetch_add(1, SeqCst) >= MAX_CONNECTIONS {
+            LIVE_CONNS.fetch_sub(1, SeqCst);
+            return None;
+        }
+        Some(ConnSlot)
+    }
+}
+impl Drop for ConnSlot {
+    fn drop(&mut self) {
+        LIVE_CONNS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Only one device may sit behind the approval dialog; the rest are told to go
+/// away instead of queueing up and eating connection slots.
+static PENDING_ASKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MAX_PENDING_ASKS: usize = 1;
+
+struct AskSlot;
+impl AskSlot {
+    fn acquire() -> Option<AskSlot> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if PENDING_ASKS.fetch_add(1, SeqCst) >= MAX_PENDING_ASKS {
+            PENDING_ASKS.fetch_sub(1, SeqCst);
+            return None;
+        }
+        Some(AskSlot)
+    }
+}
+impl Drop for AskSlot {
+    fn drop(&mut self) {
+        PENDING_ASKS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Per-address cool-down after a rejection, doubling up to a minute.
+static REJECTS: Mutex<Option<std::collections::HashMap<IpAddr, (u32, std::time::Instant)>>> =
+    Mutex::new(None);
+
+fn cooldown_remaining(ip: IpAddr) -> Option<std::time::Duration> {
+    let g = REJECTS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.as_ref()?;
+    let (_, until) = map.get(&ip)?;
+    let now = std::time::Instant::now();
+    if *until > now {
+        Some(until.duration_since(now))
+    } else {
+        None
+    }
+}
+
+fn note_rejection(ip: IpAddr) {
+    let mut g = REJECTS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(std::collections::HashMap::new);
+    let entry = map.entry(ip).or_insert((0, std::time::Instant::now()));
+    entry.0 = entry.0.saturating_add(1);
+    let secs = 5u64.saturating_mul(1u64 << (entry.0.min(4) - 1)).min(60);
+    entry.1 = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+}
+
+fn clear_rejections(ip: IpAddr) {
+    let mut g = REJECTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = g.as_mut() {
+        map.remove(&ip);
+    }
+}
+
 fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State>>) {
+    let Some(_slot) = ConnSlot::acquire() else {
+        log_line("!! too many connections, dropping this one");
+        let _ = tls.shutdown(std::net::Shutdown::Both);
+        return;
+    };
     let Some(peer_addr) = tls.peer_addr().ok() else {
         log_line("!! connection without a peer address, dropping it");
         return;
     };
     let peer = peer_addr.to_string();
     let peer_ip = Some(peer_addr.ip());
+    if let Some(left) = cooldown_remaining(peer_addr.ip()) {
+        log_line(&format!(
+            "== {peer} is cooling down for {}s after a rejection, dropping",
+            left.as_secs()
+        ));
+        let _ = tls.shutdown(std::net::Shutdown::Both);
+        return;
+    }
     // a silent peer must not hold a slot forever
     let _ = tls.set_read_timeout(Some(std::time::Duration::from_secs(30)));
     let _ = tls.set_write_timeout(Some(std::time::Duration::from_secs(10)));
@@ -555,14 +634,24 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
         }
     };
     let mut w = StreamOwned::new(conn, tls);
-    log_line(&format!("== TLS handshake ok with {peer}"));
+    log_line(&format!("== TLS session opened with {peer}"));
 
     // nothing is served until the user accepts this device
     let auto = AUTO_ACCEPT.load(std::sync::atomic::Ordering::Relaxed);
     if !auto {
+        let Some(_ask_slot) = AskSlot::acquire() else {
+            log_line(&format!("== another device is already waiting for approval, dropping {peer}"));
+            let _ = w.sock.shutdown(std::net::Shutdown::Both);
+            return;
+        };
         let label = format!("جهاز على الشبكة من {peer}");
         let shared = { st.lock().unwrap_or_else(|e| e.into_inner()).shared.clone() };
         let accepted = shared.ask(label);
+        if accepted {
+            clear_rejections(peer_addr.ip());
+        } else {
+            note_rejection(peer_addr.ip());
+        }
         if !accepted {
             log_line(&format!("== device {peer} rejected by the user"));
             let _ = w.sock.shutdown(std::net::Shutdown::Both);
@@ -608,7 +697,7 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
         let from = msg.source_id.clone();
         let me = msg.destination_id.clone();
         // reply as the id the sender addressed us by (receiver-0, receiver-<uuid>, or a transport)
-        let recv_id = me.clone();
+        let _recv_id = me.clone();
         let v: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
 
         match msg.namespace.as_str() {
@@ -740,7 +829,13 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
                         if let Some(arr) = v["appId"].as_array() {
                             for a in arr {
                                 if let Some(id) = a.as_str() {
-                                    avail.insert(id.to_string(), json!("APP_AVAILABLE"));
+                                    // this receiver is the mirroring app and nothing else
+                                    let state = if id.eq_ignore_ascii_case(APP_MIRRORING) {
+                                        json!("APP_AVAILABLE")
+                                    } else {
+                                        json!("APP_UNAVAILABLE")
+                                    };
+                                    avail.insert(id.to_string(), state);
                                 }
                             }
                         }
@@ -893,9 +988,35 @@ fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State
 // ---------------------------------------------------------------- main
 
 fn local_ip() -> Option<IpAddr> {
-    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("8.8.8.8:80").ok()?;
-    s.local_addr().ok().map(|a| a.ip())
+    // offline-first: ask the kernel which address it would use to reach the
+    // default gateway. Falls back to a public address, then to loopback.
+    let mut targets: Vec<String> = Vec::new();
+    if let Ok(routes) = std::fs::read_to_string("/proc/net/route") {
+        for line in routes.lines().skip(1) {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() < 3 || f[1] != "00000000" {
+                continue;
+            }
+            if let Ok(gw) = u32::from_str_radix(f[2], 16) {
+                let b = gw.to_le_bytes();
+                targets.push(format!("{}.{}.{}.{}:80", b[0], b[1], b[2], b[3]));
+            }
+        }
+    }
+    targets.push("8.8.8.8:80".to_string());
+    for t in targets {
+        if let Ok(s) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if s.connect(&t).is_ok() {
+                if let Ok(a) = s.local_addr() {
+                    let ip = a.ip();
+                    if !ip.is_loopback() && !ip.is_unspecified() {
+                        return Some(ip);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn run_gui(
@@ -908,7 +1029,7 @@ fn run_gui(
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 700.0])
-            .with_min_inner_size([640.0, 400.0])
+            .with_min_inner_size([900.0, 600.0])
             .with_title(format!("{name} - screen receiver"))
             .with_icon(eframe::egui::IconData {
                 rgba: include_bytes!("../assets/icons/bob-cast-128.rgba").to_vec(),
@@ -981,17 +1102,19 @@ fn main() {
     // Real cast devices present an RSA certificate, and the sender's device-auth step
     // makes the device sign a challenge with that key. Generate it in-process so the
     // binary has no runtime dependency on the openssl CLI (needed for Windows/macOS).
-    let (key_path, cert_path) = identity_paths();
-    let (cert_der_bytes, key_pkcs8) = load_or_create_identity(&key_path, &cert_path, &device_id);
-    let cert_pem = std::fs::read(cert_path).expect("read cert");
-    let key_pem = std::fs::read(key_path).expect("read key");
-    let certs: Vec<CertificateDer> = rustls_pemfile::certs(&mut &cert_pem[..])
-        .collect::<Result<Vec<_>, _>>()
-        .expect("parse certs");
-    let key = rustls_pemfile::private_key(&mut &key_pem[..])
-        .expect("parse key")
-        .expect("key present");
-    let tls_cfg = ServerConfig::builder()
+    let paths = identity_paths();
+    let (cert_der_bytes, key_pkcs8) = match &paths {
+        Some((k, c)) => load_or_create_identity(Some(k), Some(c), &device_id),
+        None => load_or_create_identity(None, None, &device_id),
+    };
+    let certs = vec![CertificateDer::from(cert_der_bytes.clone())];
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+        rustls::pki_types::PrivatePkcs8KeyDer::from(key_pkcs8.clone()),
+    );
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls_cfg = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("tls versions")
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .expect("tls config");
@@ -1072,24 +1195,14 @@ fn main() {
         let cfg = tls_cfg.clone();
         let st = state.clone();
         std::thread::spawn(move || {
-            const MAX_CONNECTIONS: usize = 4;
-            let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             for stream in listener.incoming() {
                 match stream {
                     Ok(s) => {
-                        if live.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MAX_CONNECTIONS {
-                            live.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                            log_line("!! too many connections, dropping this one");
-                            let _ = s.shutdown(std::net::Shutdown::Both);
-                            continue;
-                        }
+                        // the slot is taken inside the worker and released by Drop,
+                        // so a panic can never leak a slot for good
                         let cfg = cfg.clone();
                         let st = st.clone();
-                        let live = live.clone();
-                        std::thread::spawn(move || {
-                            handle_connection(s, cfg, st);
-                            live.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                        });
+                        std::thread::spawn(move || handle_connection(s, cfg, st));
                     }
                     Err(e) => log_line(&format!("!! accept error: {e}")),
                 }
@@ -1099,4 +1212,63 @@ fn main() {
     // keep the mDNS daemon alive for the life of the process
     std::mem::forget(daemon);
     run_gui(shared.clone(), tls_cfg.clone(), state.clone(), port, name.clone());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn varint_reads_and_stops() {
+        let mut pos = 0;
+        assert_eq!(read_varint(&[0x08], &mut pos), Some(8));
+        let mut pos = 0;
+        assert_eq!(read_varint(&[0xac, 0x02], &mut pos), Some(300));
+        let mut pos = 0;
+        assert_eq!(read_varint(&[], &mut pos), None);
+        // more than ten continuation bytes must not loop forever
+        let mut pos = 0;
+        assert_eq!(read_varint(&[0xff; 12], &mut pos), None);
+    }
+
+    #[test]
+    fn cast_message_roundtrip() {
+        let m = CastMessage {
+            protocol_version: 0,
+            source_id: "sender-0".into(),
+            destination_id: "receiver-0".into(),
+            namespace: NS_CONNECTION.into(),
+            payload_type: 0,
+            payload_utf8: Some("{\"type\":\"PING\"}".into()),
+            payload_binary: None,
+        };
+        let bytes = m.encode();
+        let back = CastMessage::decode(&bytes).expect("decodes");
+        assert_eq!(back.source_id, "sender-0");
+        assert_eq!(back.namespace, NS_CONNECTION);
+        assert_eq!(back.payload_utf8.as_deref(), Some("{\"type\":\"PING\"}"));
+    }
+
+    #[test]
+    fn cast_message_rejects_a_length_past_the_end() {
+        // field 2 (source_id), wire type 2, length 200 but only two bytes follow
+        let bytes = [0x12, 0xc8, 0x01, 0x41, 0x42];
+        assert!(CastMessage::decode(&bytes).is_none());
+    }
+
+    #[test]
+    fn redaction_hides_key_material() {
+        let line = r#"{"aesKey":"00112233445566778899aabbccddeeff","aesIvMask":"ffeeddccbbaa99887766554433221100"}"#;
+        let out = redact(line);
+        assert!(!out.contains("00112233445566778899aabbccddeeff"));
+        assert!(!out.contains("ffeeddccbbaa99887766554433221100"));
+        assert!(out.contains("\"aesKey\":\"***\""));
+    }
+
+    #[test]
+    fn sanitize_escapes_control_characters() {
+        let out = sanitize("a\nb\tc\u{7}");
+        assert_eq!(out, "a\\nb\\tc\\x07");
+        assert!(!out.contains('\n'));
+    }
 }

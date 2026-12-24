@@ -330,7 +330,7 @@ where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
     let err_fn = |e| eprintln!("[audio] output error: {e}");
-    let mut zero_frames: u64 = 0;
+    let mut _zero_frames: u64 = 0;
     device
         .build_output_stream(
             config.clone(),
@@ -352,7 +352,7 @@ where
                     let (l, r) = match (l, r) {
                         (Some(l), Some(r)) => (l as f32 / 32768.0, r as f32 / 32768.0),
                         _ => {
-                            zero_frames += 1;
+                            _zero_frames += 1;
                             (0.0, 0.0)
                         }
                     };

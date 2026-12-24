@@ -51,19 +51,20 @@ This is Cast Streaming, **not** WebRTC: no SDP, no ICE, no DTLS.
 
 ## Build
 
-Requires Rust 1.80+ and `openssl` on the build machine.
+Requires Rust 1.80+ and `libasound2-dev` (cpal needs ALSA headers). No openssl:
+the device certificate and its RSA key are generated in-process by the `rsa` crate.
 
 ```bash
 cargo build --release
-./target/release/cast-spike --name "Bob Cast (PC)"
+./target/release/bob-cast --name "Bob Cast (PC)"
 ```
 
 Runtime requirements on Linux:
 
-- `ffmpeg` (bundled inside the AppImage; on a plain build it must be in `PATH`,
-  next to the binary, or set `CAST_FFMPEG=/path/to/ffmpeg`)
-- `openssl` (used once at startup to generate the device certificate in `/tmp`)
+- the bundled `ffmpeg` at `/usr/lib/bob-cast/ffmpeg` (the .deb installs it); a
+  plain `cargo build` can point at another one with `CAST_FFMPEG=/path/to/ffmpeg`
 - Ports: `8009/tcp`, `5353/udp`, plus an ephemeral UDP port for media
+- The device identity lives in `~/.local/share/bob-cast` (0700, files 0600)
 
 ## Tests
 

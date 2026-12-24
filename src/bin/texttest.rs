@@ -16,7 +16,7 @@ fn main() {
     ];
     for (i, (s, px, w)) in samples.iter().enumerate() {
         let bmp = engine.render(s, *px, *w, [245, 247, 250, 255]);
-        let path = format!("/tmp/text-{i}.ppm");
+        let path = format!("/tmp/bob-cast-dev-text-{i}.ppm");
         let mut f = std::fs::File::create(&path).unwrap();
         // dark background so light text is visible
         let mut out = Vec::new();

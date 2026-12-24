@@ -105,8 +105,8 @@ impl Shared {
         })
     }
     pub fn set(&self, s: UiState, detail: impl Into<String>) {
-        *self.state.lock().unwrap() = s;
-        *self.detail.lock().unwrap() = detail.into();
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = s;
+        *self.detail.lock().unwrap_or_else(|e| e.into_inner()) = detail.into();
     }
     /// Block the caller until the user accepts or rejects the device.
     pub fn ask(&self, peer: String) -> bool {
@@ -114,21 +114,21 @@ impl Shared {
         // instead of stealing the pending prompt
         let _gate = self.ask_gate.lock().unwrap_or_else(|e| e.into_inner());
         let (tx, rx) = std::sync::mpsc::channel();
-        *self.asking.lock().unwrap() = Some((peer.clone(), tx));
+        *self.asking.lock().unwrap_or_else(|e| e.into_inner()) = Some((peer.clone(), tx));
         self.set(UiState::Asking, peer);
         let answer = rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap_or(false);
-        *self.asking.lock().unwrap() = None;
+        *self.asking.lock().unwrap_or_else(|e| e.into_inner()) = None;
         answer
     }
     pub fn answer_ask(&self, accept: bool) {
-        if let Some((_, tx)) = self.asking.lock().unwrap().take() {
+        if let Some((_, tx)) = self.asking.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = tx.send(accept);
         }
     }
     pub fn snapshot(&self) -> (UiState, String) {
         (
-            *self.state.lock().unwrap(),
-            self.detail.lock().unwrap().clone(),
+            *self.state.lock().unwrap_or_else(|e| e.into_inner()),
+            self.detail.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         )
     }
 }
@@ -139,7 +139,7 @@ pub struct App {
     shared: Arc<Shared>,
     text: TextEngine,
     video: Option<egui::TextureHandle>,
-    video_key: (usize, u32),
+    video_serial: Option<u64>,
     fullscreen: bool,
     state_shown: UiState,
     state_fade: f32,
@@ -156,7 +156,7 @@ impl App {
             shared,
             text: TextEngine::new(),
             video: None,
-            video_key: (0, 0),
+            video_serial: None,
             fullscreen: false,
             state_shown: UiState::Waiting,
             state_fade: 1.0,
@@ -284,20 +284,22 @@ impl eframe::App for App {
         let dt = self.last_tick.elapsed().as_secs_f32().min(0.1);
         self.last_tick = Instant::now();
 
-        // newest decoded frame -> texture (only when it changed)
-        if let Ok(slot) = self.shared.frame.lock() {
-            if let Some(frame) = slot.as_ref() {
-                let key = (frame.rgba.len(), frame.rgba.as_ptr() as usize as u32);
-                if key != self.video_key || self.video.is_none() {
-                    let img = egui::ColorImage::from_rgba_unmultiplied(
-                        [frame.width, frame.height],
-                        frame.rgba.as_slice(),
-                    );
-                    self.video = Some(ctx.load_texture("video", img, egui::TextureOptions::LINEAR));
-                    self.video_key = key;
-                    self.frame_count = self.frame_count.wrapping_add(1);
-                }
+        // newest decoded frame -> texture. The frame is moved out of the slot
+        // first so the receive thread is never blocked behind the upload, and
+        // the serial (not the size) decides whether it is new.
+        let incoming = self.shared.frame.lock().ok().and_then(|mut g| g.take());
+        let mut got_frame = false;
+        if let Some(frame) = incoming {
+            if Some(frame.serial) != self.video_serial || self.video.is_none() {
+                let img = egui::ColorImage::from_rgba_unmultiplied(
+                    [frame.width, frame.height],
+                    frame.rgba.as_slice(),
+                );
+                self.video = Some(ctx.load_texture("video", img, egui::TextureOptions::LINEAR));
+                self.video_serial = Some(frame.serial);
+                self.frame_count = self.frame_count.wrapping_add(1);
             }
+            got_frame = true;
         }
 
         let (state, detail) = self.shared.snapshot();
@@ -534,38 +536,6 @@ impl eframe::App for App {
             }
         }
 
-        // small status capsule: above the picture while streaming so it never
-        // covers the phone's screen, inside the card otherwise
-        let small_top = if matches!(state, UiState::Connected)
-            && display_rect.top() - 40.0 > body_top - 40.0
-        {
-            display_rect.top() - 40.0
-        } else {
-            display_rect.top() + 14.0
-        };
-        let small = Rect::from_min_size(
-            Pos2::new(display_rect.center().x - 70.0, small_top),
-            Vec2::new(140.0, 32.0),
-        );
-        capsule(&painter, small, Color32::from_rgba_premultiplied(0x0B, 0x10, 0x18, 0xEE), capsule_stroke);
-        let (small_text, small_color) = match state {
-            UiState::Waiting => ("مستني الاتصال", TEXT_2),
-            UiState::Asking => ("طلب اتصال", BLUE),
-            UiState::Connecting => ("جاري الاتصال", WARN),
-            UiState::Connected => ("مباشر", OK),
-            UiState::Error => ("حصلت مشكلة", DANGER),
-        };
-        dot(&painter, Pos2::new(small.left() + 16.0, small.center().y), small_color);
-        self.draw_text(
-            &painter,
-            small_text,
-            14.0,
-            Weight::SemiBold,
-            TEXT_MAIN,
-            Pos2::new(small.right() - 14.0, small.center().y),
-            Align2::RIGHT_CENTER,
-        );
-
         // ---- right panel
         painter.rect_filled(panel_rect, Rounding::same(RADIUS_CARD), CARD);
         painter.rect_stroke(
@@ -635,9 +605,9 @@ impl eframe::App for App {
         y += desc_size.y.max(22.0) + 22.0;
 
         // rows
-        let quality = *self.shared.quality.lock().unwrap();
-        let muted = *self.shared.muted.lock().unwrap();
-        let audio_active = *self.shared.audio_active.lock().unwrap();
+        let quality = *self.shared.quality.lock().unwrap_or_else(|e| e.into_inner());
+        let muted = *self.shared.muted.lock().unwrap_or_else(|e| e.into_inner());
+        let audio_active = *self.shared.audio_active.lock().unwrap_or_else(|e| e.into_inner());
 
         let rows: Vec<(&str, String, RowKind)> = vec![
             ("الجودة", quality.label().to_string(), RowKind::Cycle),
@@ -693,7 +663,7 @@ impl eframe::App for App {
                     );
                     let resp = ui_interact(ctx, row, egui::Id::new(("row", label)));
                     if resp.clicked() && enabled {
-                        let mut m = self.shared.muted.lock().unwrap();
+                        let mut m = self.shared.muted.lock().unwrap_or_else(|e| e.into_inner());
                         *m = !*m;
                         crate::audio::set_muted(*m);
                     }
@@ -704,7 +674,7 @@ impl eframe::App for App {
                         match label {
                             "الجودة" => {
                                 let next = quality.next();
-                                *self.shared.quality.lock().unwrap() = next;
+                                *self.shared.quality.lock().unwrap_or_else(|e| e.into_inner()) = next;
                                 crate::caststream::set_quality(next.scale());
                             }
                             _ => {
@@ -716,14 +686,29 @@ impl eframe::App for App {
                         }
                     }
                     let chev = Pos2::new(row.left() + 34.0, row.center().y);
-                    painter.line_segment(
-                        [Pos2::new(chev.x + 4.0, chev.y - 5.0), Pos2::new(chev.x - 2.0, chev.y)],
-                        Stroke::new(1.6, TEXT_3),
-                    );
-                    painter.line_segment(
-                        [Pos2::new(chev.x - 2.0, chev.y), Pos2::new(chev.x + 4.0, chev.y + 5.0)],
-                        Stroke::new(1.6, TEXT_3),
-                    );
+                    if matches!(kind, RowKind::Cycle) {
+                        // two arrows: this row cycles through values, it does not open a list
+                        for (dy, up) in [(-3.0f32, true), (3.0, false)] {
+                            let (ay, by) = if up { (dy + 3.0, dy - 3.0) } else { (dy - 3.0, dy + 3.0) };
+                            painter.line_segment(
+                                [Pos2::new(chev.x - 5.0, chev.y + ay), Pos2::new(chev.x, chev.y + by)],
+                                Stroke::new(1.5, TEXT_3),
+                            );
+                            painter.line_segment(
+                                [Pos2::new(chev.x, chev.y + by), Pos2::new(chev.x + 5.0, chev.y + ay)],
+                                Stroke::new(1.5, TEXT_3),
+                            );
+                        }
+                    } else {
+                        painter.line_segment(
+                            [Pos2::new(chev.x + 4.0, chev.y - 5.0), Pos2::new(chev.x - 2.0, chev.y)],
+                            Stroke::new(1.6, TEXT_3),
+                        );
+                        painter.line_segment(
+                            [Pos2::new(chev.x - 2.0, chev.y), Pos2::new(chev.x + 4.0, chev.y + 5.0)],
+                            Stroke::new(1.6, TEXT_3),
+                        );
+                    }
                     self.draw_text(
                         &painter,
                         &value,
@@ -785,13 +770,13 @@ impl eframe::App for App {
         if primary_resp.clicked() {
             match state {
                 UiState::Connected => {
-                    *self.shared.stop_requested.lock().unwrap() = true;
+                    *self.shared.stop_requested.lock().unwrap_or_else(|e| e.into_inner()) = true;
                 }
                 UiState::Error => {
                     self.shared.set(UiState::Waiting, "");
                 }
                 UiState::Waiting => {
-                    *self.shared.reannounce.lock().unwrap() += 1;
+                    *self.shared.reannounce.lock().unwrap_or_else(|e| e.into_inner()) += 1;
                 }
                 UiState::Asking => {
                     self.shared.answer_ask(true);
@@ -807,17 +792,18 @@ impl eframe::App for App {
             secondary,
             Rounding::same(RADIUS_BTN),
             if sec_resp.hovered() {
-                Color32::from_rgb(0x2A, 0x93, 0xFF)
+                Color32::from_rgba_unmultiplied(0x0A, 0x84, 0xFF, 26)
             } else {
-                BLUE
+                Color32::TRANSPARENT
             },
         );
+        painter.rect_stroke(secondary, Rounding::same(RADIUS_BTN), Stroke::new(1.4, BLUE));
         self.draw_text(
             &painter,
             if self.fullscreen { "خروج من ملء الشاشة" } else { "ملء الشاشة" },
             16.0,
             Weight::SemiBold,
-            Color32::from_rgb(0x06, 0x0A, 0x0F),
+            BLUE,
             secondary.center(),
             Align2::CENTER_CENTER,
         );
@@ -827,8 +813,8 @@ impl eframe::App for App {
             let p0 = Pos2::new(ic.x + dx * 7.0, ic.y + dy * 7.0);
             let p1 = Pos2::new(p0.x - dx * 5.0, p0.y);
             let p2 = Pos2::new(p0.x, p0.y - dy * 5.0);
-            painter.line_segment([p1, p0], Stroke::new(1.6, Color32::from_rgb(0x06, 0x0A, 0x0F)));
-            painter.line_segment([p0, p2], Stroke::new(1.6, Color32::from_rgb(0x06, 0x0A, 0x0F)));
+            painter.line_segment([p1, p0], Stroke::new(1.6, BLUE));
+            painter.line_segment([p0, p2], Stroke::new(1.6, BLUE));
         }
         if sec_resp.clicked() {
             self.fullscreen = !self.fullscreen;
@@ -870,7 +856,7 @@ impl eframe::App for App {
                         Stroke::new(1.4, col),
                     );
                     if resp.clicked() {
-                        *self.shared.reannounce.lock().unwrap() += 1;
+                        *self.shared.reannounce.lock().unwrap_or_else(|e| e.into_inner()) += 1;
                     }
                 }
                 _ => {
@@ -981,7 +967,11 @@ impl eframe::App for App {
             }
         }
 
-        ctx.request_repaint_after(Duration::from_millis(16));
+        if got_frame {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
     }
 }
 

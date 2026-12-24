@@ -15,7 +15,7 @@
 use std::io::{Read, Write};
 use std::net::UdpSocket;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -58,9 +58,13 @@ pub struct Frame {
     pub width: usize,
     pub height: usize,
     pub rgba: Vec<u8>,
+    /// monotonic: the UI redraws when this changes, not when the size changes
+    pub serial: u64,
 }
 
-#[derive(Clone, Debug)]
+static FRAME_SERIAL: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone)]
 pub struct StreamInfo {
     pub index: i64,
     pub ssrc: u32,
@@ -72,6 +76,35 @@ pub struct StreamInfo {
     pub iv_mask: [u8; 16],
     pub width: u32,
     pub height: u32,
+}
+
+impl std::fmt::Debug for StreamInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // never print key or iv material
+        f.debug_struct("StreamInfo")
+            .field("index", &self.index)
+            .field("ssrc", &self.ssrc)
+            .field("payload_type", &self.payload_type)
+            .field("codec", &self.codec)
+            .field("sample_rate", &self.sample_rate)
+            .field("channels", &self.channels)
+            .field("key", &"<redacted>")
+            .field("iv_mask", &"<redacted>")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for OfferPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OfferPlan")
+            .field("video", &self.video)
+            .field("audio", &self.audio)
+            .field("indexes", &self.indexes)
+            .field("ssrcs", &self.ssrcs)
+            .finish()
+    }
 }
 
 fn hex16(s: &str) -> Option<[u8; 16]> {
@@ -86,7 +119,7 @@ fn hex16(s: &str) -> Option<[u8; 16]> {
 }
 
 /// One media stream from the offer: what we need to receive and decrypt it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct OfferPlan {
     pub video: Option<StreamInfo>,
     pub audio: Option<StreamInfo>,
@@ -166,10 +199,10 @@ pub fn build_answer(seq_num: &Value, indexes: &[i64], ssrcs: &[u32], udp_port: u
             "constraints": {
                 "audio": {"maxSampleRate": 48000, "maxChannels": 2},
                 "video": {
-                    "maxPixelsPerSecond": 1920u64 * 1080 * 60,
-                    "maxDimensions": {"width": 1920, "height": 1080},
+                    "maxPixelsPerSecond": 1280u64 * 720 * 30,
+                    "maxDimensions": {"width": 1280, "height": 720},
                     "minDimensions": {"width": 320, "height": 240},
-                    "maxFrameRate": "60000/1000"
+                    "maxFrameRate": "30000/1000"
                 }
             },
             "display": {
@@ -254,6 +287,7 @@ fn spawn_decoder(slot: FrameSlot) -> Option<(Child, ChildStdin)> {
                             width: out_w,
                             height: out_h,
                             rgba: buf.clone(),
+                            serial: FRAME_SERIAL.fetch_add(1, Ordering::Relaxed),
                         });
                     }
                 }
@@ -368,6 +402,7 @@ pub fn start_session(
         let mut frames_seen = 0u64;
         let mut rtcp_addr: Option<std::net::SocketAddr> = None;
         let mut last_rtcp = Instant::now();
+        let mut lost_since_rtcp = 0u32;
         loop {
             if stop.load(Ordering::Relaxed) {
                 log_session_end();
@@ -483,7 +518,7 @@ pub fn start_session(
                     let payload = &pkt[19..];
 
                     // bound the per-frame bookkeeping: a LAN attacker controls max_packet
-                    if max_packet > 400 {
+                    if max_packet > 400 || (max_packet as usize + 1) * 1024 > 4 * 1024 * 1024 {
                         continue;
                     }
                     let need_new = match &current {
@@ -532,9 +567,7 @@ pub fn start_session(
                                     if frames_ok <= 3 || frames_ok % 25 == 0 {
                                         eprintln!("[cast] decoded frame #{frames_ok} (packets={pkts}, frames_seen={frames_seen}, audio={audio_frames})");
                                     }
-                                    if frames_ok == 1 {
-                                        status.set(UiState::Connected, "الشاشة وصلت");
-                                    }
+                                    status.set(UiState::Connected, "الشاشة وصلت");
                                 }
                             }
                         }
@@ -542,9 +575,15 @@ pub fn start_session(
                     }
                 }
                 Err(_) => {
-                    // timeout: report idle / dropped stream
-                    if last_data.elapsed() > Duration::from_secs(4) {
+                    // timeout: report idle, then give the session up entirely so
+                    // its socket, thread and decoder process are released
+                    let idle = last_data.elapsed();
+                    if idle > Duration::from_secs(4) {
                         status.set(UiState::Error, "البث وقف — الموبايل فصل أو الشبكة قطعت");
+                    }
+                    if idle > Duration::from_secs(10) {
+                        eprintln!("[cast] no media for 10s, closing the session");
+                        break;
                     }
                 }
             }
@@ -552,7 +591,14 @@ pub fn start_session(
             if let Some(addr) = rtcp_addr {
                 if last_rtcp.elapsed() > Duration::from_secs(1) {
                     last_rtcp = Instant::now();
-                    let _ = socket.send_to(&build_rtcp(stream.ssrc.wrapping_add(1), stream.ssrc), addr);
+                    // a keyframe request every second just wastes bandwidth: ask
+                    // for one only after a frame actually went missing
+                    let want_pli = lost_since_rtcp > 0;
+                    lost_since_rtcp = 0;
+                    let _ = socket.send_to(
+                        &build_rtcp(stream.ssrc.wrapping_add(1), stream.ssrc, want_pli),
+                        addr,
+                    );
                 }
             }
         }
@@ -574,21 +620,115 @@ fn log_session_end() {
     eprintln!("[cast] session closed");
 }
 
-/// Minimal compound RTCP: receiver report + picture loss indication (keyframe request).
-fn build_rtcp(receiver_ssrc: u32, sender_ssrc: u32) -> Vec<u8> {
+/// Minimal RTCP: a receiver report, plus a picture loss indication (keyframe
+/// request) only when `want_keyframe` is set.
+fn build_rtcp(receiver_ssrc: u32, sender_ssrc: u32, want_keyframe: bool) -> Vec<u8> {
     let mut rr = Vec::new();
     rr.push(0x80); // V=2, RC=0
     rr.push(201); // PT=RR
-    rr.extend_from_slice(&[0, 0, 0, 6]); // length: 6 words after header
+    rr.extend_from_slice(&[0x00, 0x01]); // length: 1 word after the header (8 bytes total)
     rr.extend_from_slice(&receiver_ssrc.to_be_bytes());
     // one report block would go here; we send none
     let mut pli = Vec::new();
     pli.push(0x81); // V=2, FMT=1 (PLI)
     pli.push(206); // PT=PSFB
-    pli.extend_from_slice(&[0, 0, 0, 2]);
+    pli.extend_from_slice(&[0x00, 0x02]); // length: 2 words after the header (12 bytes total)
     pli.extend_from_slice(&receiver_ssrc.to_be_bytes());
     pli.extend_from_slice(&sender_ssrc.to_be_bytes());
     let mut out = rr;
-    out.extend_from_slice(&pli);
+    if want_keyframe {
+        out.extend_from_slice(&pli);
+    }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn stream(kind: &str, codec: &str, index: i64, ssrc: u64) -> serde_json::Value {
+        json!({
+            "index": index,
+            "type": kind,
+            "codecName": codec,
+            "rtpPayloadType": 96u64,
+            "ssrc": ssrc,
+            "aesKey": "00112233445566778899aabbccddeeff",
+            "aesIvMask": "ffeeddccbbaa99887766554433221100",
+            "resolutions": [{"width": 1280, "height": 720}]
+        })
+    }
+
+    #[test]
+    fn offer_takes_h264_video_and_opus_audio() {
+        let offer = json!({"supportedStreams": [
+            stream("video_source", "h264", 0, 111),
+            stream("audio_source", "opus", 1, 222),
+        ]});
+        let plan = parse_offer(&offer);
+        assert_eq!(plan.video.as_ref().unwrap().codec, "h264");
+        assert_eq!(plan.video.as_ref().unwrap().ssrc, 111);
+        assert_eq!(plan.audio.as_ref().unwrap().codec, "opus");
+        assert_eq!(plan.indexes, vec![0, 1]);
+        // the receiver's own RTCP ssrc is the sender's plus one
+        assert_eq!(plan.ssrcs, vec![112, 223]);
+    }
+
+    #[test]
+    fn offer_with_only_vp8_is_rejected() {
+        let offer = json!({"supportedStreams": [stream("video_source", "vp8", 0, 5)]});
+        let plan = parse_offer(&offer);
+        assert!(plan.video.is_none(), "vp8 is not decodable here");
+        assert!(plan.indexes.is_empty());
+    }
+
+    #[test]
+    fn offer_without_key_material_is_skipped() {
+        let mut s = stream("video_source", "h264", 0, 9);
+        s["aesKey"] = json!("too-short");
+        let plan = parse_offer(&json!({"supportedStreams": [s]}));
+        assert!(plan.video.is_none());
+    }
+
+    #[test]
+    fn annex_b_is_passed_through_and_avcc_is_converted() {
+        let annex = vec![0, 0, 0, 1, 0x65, 0x11, 0x22];
+        assert_eq!(to_annex_b(&annex), annex);
+        // one AVCC sample: length 3 then three bytes
+        let avcc = vec![0, 0, 0, 3, 0x41, 0xaa, 0xbb];
+        assert_eq!(to_annex_b(&avcc), vec![0, 0, 0, 1, 0x41, 0xaa, 0xbb]);
+    }
+
+    #[test]
+    fn rtcp_report_length_is_one_word() {
+        let pkt = build_rtcp(1, 2, false);
+        assert_eq!(&pkt[..4], &[0x80, 201, 0x00, 0x01]);
+        // without a loss the packet is a lone receiver report: 8 bytes, 1 word
+        assert_eq!(pkt.len(), 8);
+        let with_pli = build_rtcp(1, 2, true);
+        assert_eq!(&with_pli[8..12], &[0x81, 206, 0x00, 0x02]);
+        let with_pli = build_rtcp(1, 2, true);
+        assert!(with_pli.len() > pkt.len());
+    }
+
+    #[test]
+    fn frame_crypto_roundtrip() {
+        let key = [7u8; 16];
+        let iv = [9u8; 16];
+        let plain = b"hello cast streaming".to_vec();
+        let mut cipher = plain.clone();
+        let nonce = {
+            let mut n = [0u8; 16];
+            n[8..12].copy_from_slice(&42u32.to_be_bytes());
+            for i in 0..16 {
+                n[i] ^= iv[i];
+            }
+            n
+        };
+        let mut c = AesCtr::new(&key.into(), &nonce.into());
+        c.apply_keystream(&mut cipher);
+        assert_ne!(cipher, plain);
+        assert_eq!(decrypt_frame(&key, &iv, 42, &cipher), plain);
+    }
 }
