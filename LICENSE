@@ -22,8 +22,8 @@ SOFTWARE.
 
 ---
 
-Note on the distributed Linux build: the AppImage bundles an unmodified
-ffmpeg binary, which is licensed under the GNU General Public License v3.
-The AppImage as a whole is therefore distributed under GPLv3-compatible terms.
-See THIRD-PARTY-NOTICES.md for details. The source code in this repository is
-MIT licensed and remains available in full.
+Note on the distributed Linux builds: they ship a minimal, separately executed
+ffmpeg binary licensed under the GNU Lesser General Public License 2.1-or-later
+(built without GPL components). It is not linked into this program, so the MIT
+license above applies to this code. See THIRD-PARTY-NOTICES.md for the exact
+build configuration and source.

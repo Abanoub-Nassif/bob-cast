@@ -66,11 +66,16 @@ node sender.js          # protocol path
 node mirror-sender.js   # mirroring path
 ```
 
-## Packaging (Linux AppImage)
+## Packaging (Linux)
 
 ```bash
-./scripts/build-appimage.sh   # needs appimagetool on PATH
+./scripts/build-ffmpeg.sh      # builds the minimal LGPL ffmpeg used by the packages
+./scripts/build-deb.sh         # -> dist/instinct-cast_<version>_amd64.deb
+./scripts/build-appimage.sh    # -> dist/InstinctCast-x86_64.AppImage (needs appimagetool)
 ```
+
+The `.deb` installs the app, the bundled ffmpeg, the desktop entry and the icon, so it
+can be installed by double-clicking it in Files / Ubuntu Software.
 
 ## Contributing
 
@@ -80,9 +85,9 @@ platform or feature does not work, say so in the PR rather than in the release n
 ## License
 
 - Source code in this repository: **MIT** (see `LICENSE`).
-- The distributed Linux AppImage bundles an unmodified **ffmpeg** binary, which is
-  **GPLv3** (`--enable-gpl --enable-version3`). The AppImage as a whole is therefore
-  distributed under GPLv3-compatible terms. See `THIRD-PARTY-NOTICES.md`.
+- The Linux packages ship a **minimal ffmpeg** build (8.1.3) as a separate executable,
+  licensed **LGPL-2.1-or-later** — built without `--enable-gpl`, so no GPL obligation
+  applies to the package. Exact configure line and source link in `THIRD-PARTY-NOTICES.md`.
 
 Rust crate dependencies are MIT/Apache-2.0; the notable exception is `ring`
 (ISC-style) and `rustls` (Apache-2.0/MIT).

@@ -133,7 +133,12 @@ fn ffmpeg_path() -> String {
     if let Ok(p) = std::env::var("CAST_FFMPEG") {
         return p;
     }
-    // next to the binary (AppImage puts it there), then the usual places
+    // .deb layout: everything bundled under /usr/lib/instinct-cast
+    let deb_path = "/usr/lib/instinct-cast/ffmpeg";
+    if std::path::Path::new(deb_path).exists() {
+        return deb_path.to_string();
+    }
+    // AppImage / portable layout: next to the binary
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for cand in ["ffmpeg", "bin/ffmpeg"] {
@@ -150,12 +155,25 @@ fn ffmpeg_path() -> String {
     "ffmpeg".to_string()
 }
 
+/// Directory holding the shared libraries bundled with ffmpeg, if any.
+fn bundled_lib_dir(ffmpeg: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::Path::new(ffmpeg);
+    let dir = p.parent()?;
+    let candidate = dir.join("lib");
+    if candidate.is_dir() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 /// Shared "latest decoded frame" slot between the decoder thread and the window.
 pub type FrameSlot = Arc<Mutex<Option<Vec<u8>>>>;
 
 fn spawn_decoder(slot: FrameSlot) -> Option<(Child, ChildStdin)> {
-    let mut child = Command::new(ffmpeg_path())
-        .args([
+    let ff = ffmpeg_path();
+    let mut cmd = Command::new(&ff);
+    cmd.args([
             "-hide_banner",
             "-loglevel", "error",
             "-fflags", "nobuffer",
@@ -173,9 +191,11 @@ fn spawn_decoder(slot: FrameSlot) -> Option<(Child, ChildStdin)> {
             std::fs::File::create("/tmp/cast-ffmpeg.log").unwrap_or_else(|_| {
                 std::fs::File::open("/dev/null").unwrap()
             }),
-        ))
-        .spawn()
-        .ok()?;
+        ));
+    if let Some(libdir) = bundled_lib_dir(&ff) {
+        cmd.env("LD_LIBRARY_PATH", libdir);
+    }
+    let mut child = cmd.spawn().ok()?;
     let stdin = child.stdin.take()?;
     let mut stdout = child.stdout.take()?;
     std::thread::spawn(move || {

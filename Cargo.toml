@@ -10,6 +10,8 @@ rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"]
 serde_json = "1"
 ring = "0.17"
 rustls-pemfile = "2"
+rsa = "0.9"
+rand = "0.8"
 aes = "0.8"
 ctr = "0.9"
 eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }

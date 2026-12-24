@@ -1,25 +1,35 @@
 # Third-party notices
 
-## ffmpeg (bundled in the Linux AppImage)
+## ffmpeg (bundled with the Linux packages)
 
-- Component: `ffmpeg` (libavformat, libavcodec, libavutil, libswscale …)
-- Version bundled for the Linux build: **8.1.3**
-- License: **GNU General Public License v3** — the binary was configured with
-  `--enable-gpl --enable-version3` (plus `--enable-libx264`, `--enable-libx265`,
-  `--enable-libaom`, `--enable-libdav1d`, `--enable-libvpx`, `--enable-libass`,
-  `--enable-libmp3lame`, `--enable-libopus`, `--enable-libvorbis`, `--enable-libwebp`,
-  `--enable-libfreetype`, `--enable-libfontconfig`, `--enable-libfribidi`,
-  `--enable-libharfbuzz`, `--enable-libxml2`, `--enable-openssl`).
-- The binary is **unmodified**. Its complete corresponding source is available from
-  <https://ffmpeg.org/download.html> (release 8.1.3) and can be rebuilt with the
-  configuration line above.
-- Because the AppImage bundles GPLv3 software, **the AppImage as a whole is distributed
-  under GPLv3-compatible terms**. The source of this project is public in this repository
-  under the MIT license, which is compatible with the GPL.
+- Component: a **minimal ffmpeg build** (decoder + rawvideo output only), version **8.1.3**.
+- License: **LGPL-2.1-or-later**. It is built **without** `--enable-gpl` and without any
+  GPL-only library, so the GPL does not apply to it or to the packages that ship it.
+- It is shipped as a **separate executable** (`/usr/lib/instinct-cast/ffmpeg` in the .deb,
+  `usr/bin/ffmpeg` inside the AppImage) that the application runs as a child process over a
+  pipe. It is not linked into the application, so this repository's MIT license is unaffected.
+- Source: <https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz>
+- Exact configuration used (see `scripts/build-ffmpeg.sh`):
 
-If you prefer a build without GPL components, delete `usr/bin/ffmpeg` from the AppDir before
-packaging and install ffmpeg from your distribution instead — the application then uses the
-system `ffmpeg` found in `PATH`.
+```
+./configure \
+  --disable-everything \
+  --disable-programs --enable-ffmpeg \
+  --disable-doc --disable-network --disable-autodetect --disable-x86asm \
+  --disable-debug --disable-iconv --disable-zlib --disable-shared --enable-static \
+  --enable-small \
+  --enable-decoder=h264 --enable-parser=h264 --enable-demuxer=h264 \
+  --enable-encoder=rawvideo --enable-muxer=rawvideo \
+  --enable-filter=scale,pad,format --enable-swscale --enable-avfilter \
+  --enable-protocol=pipe,file \
+  --enable-pthreads \
+  --extra-ldflags="-static"
+```
+
+The resulting binary is statically linked and about 3.5 MB.
+
+If you prefer to use the ffmpeg already installed on your system, delete the bundled binary
+and point `CAST_FFMPEG` at the system one.
 
 ## Rust crates
 
@@ -33,6 +43,7 @@ The binary links the following main crates (all MIT / Apache-2.0 unless noted):
 | mdns-sd | MIT OR Apache-2.0 |
 | serde_json | MIT OR Apache-2.0 |
 | aes, ctr | MIT OR Apache-2.0 |
+| rsa | MIT OR Apache-2.0 |
 
 Full dependency licenses: run `cargo license` or `cargo deny list` in the repository.
 

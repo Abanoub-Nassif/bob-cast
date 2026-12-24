@@ -309,6 +309,67 @@ fn ffmpeg_path() -> String {
     }
 }
 
+
+// ---------------------------------------------------------------- identity
+
+/// Device certificate + key. Generated in-process (RSA 2048, self-signed) and reused
+/// across runs so a phone that trusted the device keeps trusting it.
+fn load_or_create_identity(key_path: &str, cert_path: &str, device_id: &str) -> (Vec<u8>, Vec<u8>) {
+    use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+
+    if std::path::Path::new(key_path).exists() && std::path::Path::new(cert_path).exists() {
+        if let (Ok(key_pem), Ok(cert_pem)) = (
+            std::fs::read(key_path),
+            std::fs::read(cert_path),
+        ) {
+            let certs: Vec<CertificateDer> = rustls_pemfile::certs(&mut &cert_pem[..])
+                .filter_map(|c| c.ok())
+                .collect();
+            if let Ok(Some(k)) = rustls_pemfile::private_key(&mut &key_pem[..]) {
+                let der = k.secret_der().to_vec();
+                if let Some(first) = certs.first() {
+                    return (first.as_ref().to_vec(), der);
+                }
+            }
+        }
+    }
+
+    let mut rng = rand::thread_rng();
+    let private_key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("rsa keygen");
+    let key_pem = private_key
+        .to_pkcs8_pem(LineEnding::LF)
+        .expect("pkcs8 pem");
+    let key_pkcs8 = private_key
+        .to_pkcs8_der()
+        .expect("pkcs8 der")
+        .as_bytes()
+        .to_vec();
+
+    let key_pair = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
+        &rustls::pki_types::PrivatePkcs8KeyDer::from(key_pkcs8.clone()),
+        &rcgen::PKCS_RSA_SHA256,
+    )
+    .expect("rcgen key pair");
+    let params = rcgen::CertificateParams::new(vec![device_id.to_string()]).expect("params");
+    let cert = params.self_signed(&key_pair).expect("self signed");
+    let cert_pem = cert.pem();
+
+    let _ = std::fs::write(key_path, key_pem.as_bytes());
+    let _ = std::fs::write(cert_path, cert_pem.as_bytes());
+    let _ = set_private_perms(key_path);
+
+    (cert.der().to_vec(), key_pkcs8)
+}
+
+fn set_private_perms(path: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    let _ = path;
+}
+
 // ---------------------------------------------------------------- device auth
 
 fn decode_auth_challenge(buf: &[u8]) -> Option<Vec<u8>> {
@@ -755,20 +816,11 @@ fn main() {
     ));
 
     // Real cast devices present an RSA certificate, and the sender's device-auth step
-    // makes the device sign a challenge with that key, so we need a real RSA key pair.
+    // makes the device sign a challenge with that key. Generate it in-process so the
+    // binary has no runtime dependency on the openssl CLI (needed for Windows/macOS).
     let key_path = "/tmp/cast-receiver-key.pem";
     let cert_path = "/tmp/cast-receiver-cert.pem";
-    if !std::path::Path::new(key_path).exists() || !std::path::Path::new(cert_path).exists() {
-        let st = Command::new("openssl")
-            .args([
-                "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key_path, "-out",
-                cert_path, "-days", "3650", "-subj", &format!("/CN={device_id}"),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        log_line(&format!("== generated RSA device certificate {:?}", st));
-    }
+    let (cert_der_bytes, key_pkcs8) = load_or_create_identity(key_path, cert_path, &device_id);
     let cert_pem = std::fs::read(cert_path).expect("read cert");
     let key_pem = std::fs::read(key_path).expect("read key");
     let certs: Vec<CertificateDer> = rustls_pemfile::certs(&mut &cert_pem[..])
@@ -777,14 +829,6 @@ fn main() {
     let key = rustls_pemfile::private_key(&mut &key_pem[..])
         .expect("parse key")
         .expect("key present");
-    let key_pkcs8 = match &key {
-        PrivateKeyDer::Pkcs8(k) => k.secret_pkcs8_der().to_vec(),
-        other => {
-            let der = other.secret_der().to_vec();
-            der
-        }
-    };
-    let cert_der_bytes = certs[0].as_ref().to_vec();
     let tls_cfg = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)

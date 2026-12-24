@@ -32,5 +32,5 @@ chmod +x InstinctCast-x86_64.AppImage
 
 ## الرخصة
 
-كود المشروع: MIT. الـAppImage بيحتوي على ffmpeg برخصة GPLv3، فالحزمة ككل بتتوزع بشروط
-متوافقة مع GPLv3. التفاصيل في `THIRD-PARTY-NOTICES.md`.
+كود المشروع: MIT. الحزم بتشحن نسخة ffmpeg مصغّرة كبرنامج منفصل برخصة LGPL-2.1+ (من غير
+مكونات GPL)، مش مربوطة بالكود. التفاصيل في `THIRD-PARTY-NOTICES.md`.
