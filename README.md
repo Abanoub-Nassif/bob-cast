@@ -1,11 +1,11 @@
-# Instinct Cast
+# Bob Cast
 
 Turn any computer into a **Chromecast-style screen receiver**: your phone sees it in the
 screen-cast / "Cast" list next to the TV, you tap it, and the phone's screen appears in a
 window on the computer — fullscreen with one click. No cable, no app on the phone, no
 internet, no cloud. Everything stays on your LAN.
 
-Arabic documentation: [README.ar.md](README.ar.md) · Download page: https://abanoub-nassif.github.io/instinct-cast/
+Arabic documentation: [README.ar.md](README.ar.md) · Download page: https://abanoub-nassif.github.io/bob-cast/
 
 ## Status
 
@@ -24,8 +24,8 @@ Known limits (honest list):
 ## Install (Linux)
 
 Download `instinct-cast_0.1.0_amd64.deb` from the
-[latest release](https://github.com/Abanoub-Nassif/instinct-cast/releases/latest), double-click it and
-press **Install** — no terminal needed. The package bundles ffmpeg and puts **Instinct Cast** in your
+[latest release](https://github.com/Abanoub-Nassif/bob-cast/releases/latest), double-click it and
+press **Install** — no terminal needed. The package bundles ffmpeg and puts **Bob Cast** in your
 applications menu. Ubuntu 22.04+ (64-bit).
 
 The same release also carries `InstinctCast-x86_64.AppImage`, a 5 MB single-file build for advanced
@@ -51,12 +51,12 @@ Requires Rust 1.80+ and `openssl` on the build machine.
 
 ```bash
 cargo build --release
-./target/release/cast-spike --name "Instinct Cast (PC)"
+./target/release/cast-spike --name "Bob Cast (PC)"
 ```
 
 Runtime requirements on Linux:
 
-- `ffmpeg` — the published **Instinct Cast Lite** AppImage does **not** bundle it, so install it
+- `ffmpeg` — the published **Bob Cast Lite** AppImage does **not** bundle it, so install it
   once with `sudo apt install ffmpeg`. On a plain build it must be in `PATH`, next to the binary,
   or set `CAST_FFMPEG=/path/to/ffmpeg`. (A full build can bundle ffmpeg instead; see
   `scripts/build-appimage.sh`.)
