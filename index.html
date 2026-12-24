@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Instinct Cast — بث شاشة الموبايل على الكمبيوتر</title>
+<meta name="description" content="برنامج مجاني مفتوح المصدر يخلّي الكمبيوتر يظهر في قايمة بث الشاشة على الموبايل زي التلفزيون، ويستقبل البث ويعرضه ملء الشاشة.">
+<link rel="icon" href="assets/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@300;500;700;900&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#06070a;
+    --glass:rgba(255,255,255,.055);
+    --glass-strong:rgba(255,255,255,.09);
+    --stroke:rgba(255,255,255,.12);
+    --text:#f2f4f8;
+    --muted:#9aa3b2;
+    --accent:#5ac8fa;
+    --accent-2:#7c5cff;
+    --green:#34d399;
+    --radius:22px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg);
+    color:var(--text);
+    font-family:"Cairo",system-ui,-apple-system,"Segoe UI",sans-serif;
+    line-height:1.7;
+    overflow-x:hidden;
+    -webkit-font-smoothing:antialiased;
+  }
+  /* soft colour field behind the glass */
+  .field{position:fixed;inset:0;z-index:-2;background:
+    radial-gradient(60% 50% at 20% 10%,rgba(124,92,255,.32),transparent 70%),
+    radial-gradient(55% 45% at 85% 15%,rgba(90,200,250,.24),transparent 70%),
+    radial-gradient(70% 60% at 50% 100%,rgba(52,211,153,.14),transparent 70%),
+    #06070a;}
+  .field::after{content:"";position:absolute;inset:0;
+    background-image:radial-gradient(rgba(255,255,255,.045) 1px,transparent 1px);
+    background-size:26px 26px;mask-image:radial-gradient(circle at 50% 30%,#000 30%,transparent 78%);}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 22px}
+
+  header.top{display:flex;align-items:center;justify-content:space-between;padding:26px 0}
+  .brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:18px}
+  .brand img{width:34px;height:34px;border-radius:9px}
+  .top a{color:var(--muted);text-decoration:none;font-size:14px;margin-inline-start:18px}
+  .top a:hover{color:var(--text)}
+
+  .hero{padding:34px 0 10px;text-align:center}
+  .pill{display:inline-flex;align-items:center;gap:8px;padding:7px 15px;border-radius:999px;
+    background:var(--glass);border:1px solid var(--stroke);color:var(--muted);font-size:13px}
+  .pill b{color:var(--green);font-weight:700}
+  h1{font-size:clamp(30px,5.2vw,54px);line-height:1.25;margin:20px 0 14px;font-weight:900;letter-spacing:-.5px}
+  h1 span{background:linear-gradient(100deg,var(--accent),var(--accent-2));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .lead{color:var(--muted);font-size:clamp(15px,2.1vw,18px);max-width:660px;margin:0 auto 26px}
+
+  .shot{margin:26px auto 0;max-width:940px;border-radius:26px;padding:10px;
+    background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.03));
+    border:1px solid var(--stroke);box-shadow:0 40px 90px -40px rgba(0,0,0,.9),0 0 0 1px rgba(255,255,255,.03) inset}
+  .shot img{width:100%;display:block;border-radius:18px}
+
+  .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin:56px 0 10px}
+  .card{position:relative;padding:26px 22px;border-radius:var(--radius);
+    background:linear-gradient(180deg,var(--glass-strong),var(--glass));
+    border:1px solid var(--stroke);backdrop-filter:blur(22px) saturate(150%);
+    -webkit-backdrop-filter:blur(22px) saturate(150%);
+    display:flex;flex-direction:column;gap:10px;min-height:250px;
+    box-shadow:0 30px 60px -35px rgba(0,0,0,.85)}
+  .card .os{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px}
+  .card .os .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);box-shadow:0 0 12px currentColor}
+  .card.ready .os .dot{background:var(--green);color:var(--green)}
+  .card p{margin:0;color:var(--muted);font-size:14px;flex:1}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:13px 18px;border-radius:14px;
+    font-weight:700;font-size:15px;text-decoration:none;border:1px solid transparent;transition:transform .15s ease,opacity .15s}
+  .btn.primary{background:linear-gradient(100deg,var(--accent),var(--accent-2));color:#08090d;
+    box-shadow:0 16px 34px -16px rgba(124,92,255,.8)}
+  .btn.primary:hover{transform:translateY(-1px)}
+  .btn.soon{background:rgba(255,255,255,.05);color:var(--muted);border-color:var(--stroke);cursor:default}
+  .meta{font-size:12px;color:var(--muted);text-align:center}
+
+  section.how{margin:64px 0 0}
+  h2{font-size:clamp(20px,3vw,26px);margin:0 0 18px;font-weight:800}
+  .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  .step{padding:20px;border-radius:18px;background:var(--glass);border:1px solid var(--stroke)}
+  .step .n{width:28px;height:28px;border-radius:9px;display:grid;place-items:center;font-weight:800;font-size:14px;
+    background:linear-gradient(140deg,var(--accent),var(--accent-2));color:#08090d;margin-bottom:10px}
+  .step h3{margin:0 0 6px;font-size:15px}
+  .step p{margin:0;color:var(--muted);font-size:13.5px}
+
+  .note{margin:40px 0 0;padding:20px 22px;border-radius:18px;background:rgba(240,190,60,.07);
+    border:1px solid rgba(240,190,60,.28);font-size:14px;color:#f3e2b6}
+  .note b{color:#ffd479}
+
+  footer{margin:64px 0 40px;padding-top:22px;border-top:1px solid var(--stroke);
+    display:flex;flex-wrap:wrap;gap:14px;justify-content:space-between;color:var(--muted);font-size:13px}
+  footer a{color:var(--muted);text-decoration:none}
+  footer a:hover{color:var(--text)}
+
+  @media(max-width:820px){
+    .cards,.steps{grid-template-columns:1fr}
+    .card{min-height:auto}
+  }
+</style>
+</head>
+<body>
+<div class="field"></div>
+<div class="wrap">
+
+  <header class="top">
+    <div class="brand">
+      <img src="assets/icon.png" alt="">
+      <span>Instinct Cast</span>
+    </div>
+    <nav>
+      <a href="#download">التحميل</a>
+      <a href="#how">طريقة الاستخدام</a>
+      <a href="https://github.com/Abanoub-Nassif/instinct-cast" target="_blank" rel="noopener">الكود</a>
+    </nav>
+  </header>
+
+  <div class="hero">
+    <div class="pill">مجاني · مفتوح المصدر · <b>نسخة لينكس جاهزة</b></div>
+    <h1>شاشة موبايلك على <span>الكمبيوتر</span><br>من غير كابل ومن غير تطبيق</h1>
+    <p class="lead">
+      البرنامج بيخلّي الكمبيوتر يظهر في قايمة بث الشاشة على موبايلك زي التلفزيون بالظبط.
+      تدوس عليه، شاشتك تظهر على الكمبيوتر ملء الشاشة. كل حاجة جوّه البيت، من غير إنترنت ومن غير سيرفرات.
+    </p>
+    <div class="shot">
+      <img src="assets/hero.png" alt="لقطة من البرنامج وهو بيستقبل بث الشاشة">
+    </div>
+  </div>
+
+  <section id="download">
+    <div class="cards">
+      <div class="card ready">
+        <div class="os"><span class="dot"></span> لينكس</div>
+        <p>AppImage — ينزّل ويتشغّل بالدوس عليه، من غير تثبيت. Ubuntu 22.04 أو أحدث، ٦٤ بت، ومحتاج ffmpeg من المستودع.</p>
+        <a class="btn primary" href="https://github.com/Abanoub-Nassif/instinct-cast/releases/latest/download/InstinctCast-x86_64.AppImage">
+          تحميل للينكس
+        </a>
+        <div class="meta">‏٥ ميجا · الإصدار v0.1.0</div>
+      </div>
+
+      <div class="card">
+        <div class="os"><span class="dot"></span> ويندوز</div>
+        <p>نسخة ويندوز قيد البناء. نفس المحرّك، ومحتاجة فايروول يستأذن مرة واحدة.</p>
+        <span class="btn soon">قريبًا</span>
+        <div class="meta">لسه مش جاهزة</div>
+      </div>
+
+      <div class="card">
+        <div class="os"><span class="dot"></span> ماك</div>
+        <p>نسخة ماك بتتبني على GitHub Actions. محتاجة خطوة إضافية للشهادة.</p>
+        <span class="btn soon">قريبًا</span>
+        <div class="meta">لسه مش جاهزة</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="how" class="how">
+    <h2>إزاي تشغّله</h2>
+    <div class="steps">
+      <div class="step">
+        <div class="n">١</div>
+        <h3>نزّل وشغّل</h3>
+        <p>سطّب ffmpeg مرة واحدة: <code>sudo apt install ffmpeg</code>. بعدين نزّل الـAppImage، ومن الترمنال: <code>chmod +x InstinctCast-x86_64.AppImage</code> ثم شغّله.</p>
+      </div>
+      <div class="step">
+        <div class="n">٢</div>
+        <h3>افتح بث الشاشة على الموبايل</h3>
+        <p>من شريط الإشعارات: بث الشاشة / Screen cast / Cast. لازم الموبايل والكمبيوتر على نفس الواي فاي.</p>
+      </div>
+      <div class="step">
+        <div class="n">٣</div>
+        <h3>اختار الكمبيوتر</h3>
+        <p>هتلاقي اسمه في القايمة (زي Instinct Cast). دوس عليه، والبث هيظهر في النافذة. زر Fullscreen يملأ الشاشة.</p>
+      </div>
+    </div>
+
+    <div class="note">
+      <b>ملاحظة بصراحة:</b> البث بيشتغل بكوديك H.264. الصوت مش بيتعرض لسه، وكوديك VP8 (اللي بيستخدمه Chrome في بث التابات)
+      مش مدعوم. وبعض الأجهزة ممكن ترفض شهادة الجهاز — ده قيد معروف وشغالين عليه.
+    </div>
+  </section>
+
+  <footer>
+    <div>Instinct Cast · مفتوح المصدر · الكود برخصة MIT، وبيستخدم ffmpeg بتاع النظام (GPLv3)</div>
+    <div>
+      <a href="https://github.com/Abanoub-Nassif/instinct-cast" target="_blank" rel="noopener">GitHub</a> ·
+      <a href="https://github.com/Abanoub-Nassif/instinct-cast/releases" target="_blank" rel="noopener">الإصدارات</a>
+    </div>
+  </footer>
+
+</div>
+</body>
+</html>
