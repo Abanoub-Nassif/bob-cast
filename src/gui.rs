@@ -291,6 +291,31 @@ impl eframe::App for App {
             Pos2::new(screen.right() - pad - panel_w, body_top),
             Pos2::new(screen.right() - pad, body_bottom),
         );
+        // while a stream runs the card takes the picture's shape, so the frame
+        // fills it instead of sitting above a big black band
+        let display_rect = if matches!(state, UiState::Connected) {
+            let aspect = self
+                .video
+                .as_ref()
+                .map(|t| {
+                    let s = t.size_vec2();
+                    if s.y > 0.0 {
+                        s.x / s.y
+                    } else {
+                        16.0 / 9.0
+                    }
+                })
+                .unwrap_or(16.0 / 9.0);
+            let (w, h) = (display_rect.width(), display_rect.height());
+            let (cw, ch) = if w / aspect <= h {
+                (w, w / aspect)
+            } else {
+                (h * aspect, h)
+            };
+            Rect::from_center_size(display_rect.center(), Vec2::new(cw, ch))
+        } else {
+            display_rect
+        };
 
         // ---- title bar
         let (capsule_text, capsule_color, capsule_stroke) = match state {
@@ -449,9 +474,17 @@ impl eframe::App for App {
             }
         }
 
-        // small status capsule over the display area
+        // small status capsule: above the picture while streaming so it never
+        // covers the phone's screen, inside the card otherwise
+        let small_top = if matches!(state, UiState::Connected)
+            && display_rect.top() - 40.0 > body_top - 40.0
+        {
+            display_rect.top() - 40.0
+        } else {
+            display_rect.top() + 14.0
+        };
         let small = Rect::from_min_size(
-            Pos2::new(display_rect.center().x - 70.0, display_rect.top() + 14.0),
+            Pos2::new(display_rect.center().x - 70.0, small_top),
             Vec2::new(140.0, 32.0),
         );
         capsule(&painter, small, Color32::from_rgba_premultiplied(0x0B, 0x10, 0x18, 0xEE), capsule_stroke);
@@ -544,7 +577,7 @@ impl eframe::App for App {
         let muted = *self.shared.muted.lock().unwrap();
         let audio_active = *self.shared.audio_active.lock().unwrap();
 
-        let rows: [(&str, String, RowKind); 3] = [
+        let rows: Vec<(&str, String, RowKind)> = vec![
             ("الجودة", quality.label().to_string(), RowKind::Cycle),
             (
                 "الصوت",
@@ -556,11 +589,6 @@ impl eframe::App for App {
                     "شغال".to_string()
                 },
                 RowKind::Toggle(!muted, audio_active),
-            ),
-            (
-                "ملء الشاشة",
-                if self.fullscreen { "مفعّل" } else { "متاح" }.to_string(),
-                RowKind::Action,
             ),
         ];
         for (label, value, kind) in rows {
@@ -652,9 +680,16 @@ impl eframe::App for App {
         y += 8.0;
         let primary_rect = Rect::from_min_size(Pos2::new(px_left, y), Vec2::new(px_right - px_left, BTN_H));
         let primary_resp = ui_interact(ctx, primary_rect, egui::Id::new("primary"));
-        let pfill = if primary_resp.hovered() {
+        let danger_btn = matches!(state, UiState::Connected | UiState::Error);
+        let pfill = if danger_btn {
+            // stop / retry: an outlined action, not a red warning block
+            if primary_resp.hovered() {
+                Color32::from_rgba_unmultiplied(0xFF, 0x45, 0x3A, 24)
+            } else {
+                Color32::TRANSPARENT
+            }
+        } else if primary_resp.hovered() {
             match state {
-                UiState::Connected | UiState::Error => Color32::from_rgb(0xFF, 0x5A, 0x50),
                 UiState::Connecting => CARD_STROKE,
                 _ => Color32::from_rgb(0x3A, 0xD8, 0x68),
             }
@@ -662,7 +697,20 @@ impl eframe::App for App {
             primary_color
         };
         painter.rect_filled(primary_rect, Rounding::same(RADIUS_BTN), pfill);
-        let ptext_col = if matches!(state, UiState::Connecting) { TEXT_2 } else { Color32::from_rgb(0x06, 0x0A, 0x0F) };
+        if danger_btn {
+            painter.rect_stroke(
+                primary_rect,
+                Rounding::same(RADIUS_BTN),
+                Stroke::new(1.6, DANGER),
+            );
+        }
+        let ptext_col = if danger_btn {
+            DANGER
+        } else if matches!(state, UiState::Connecting) {
+            TEXT_2
+        } else {
+            Color32::from_rgb(0x06, 0x0A, 0x0F)
+        };
         self.draw_text(
             &painter,
             primary,
@@ -697,18 +745,17 @@ impl eframe::App for App {
             secondary,
             Rounding::same(RADIUS_BTN),
             if sec_resp.hovered() {
-                Color32::from_rgba_premultiplied(0x1E, 0x24, 0x2E, 0xFF)
+                Color32::from_rgb(0x2A, 0x93, 0xFF)
             } else {
-                Color32::from_rgba_premultiplied(0x16, 0x1B, 0x24, 0xFF)
+                BLUE
             },
         );
-        painter.rect_stroke(secondary, Rounding::same(RADIUS_BTN), Stroke::new(1.0, CARD_STROKE));
         self.draw_text(
             &painter,
-            "ملء الشاشة",
+            if self.fullscreen { "خروج من ملء الشاشة" } else { "ملء الشاشة" },
             16.0,
             Weight::SemiBold,
-            TEXT_MAIN,
+            Color32::from_rgb(0x06, 0x0A, 0x0F),
             secondary.center(),
             Align2::CENTER_CENTER,
         );
@@ -718,8 +765,8 @@ impl eframe::App for App {
             let p0 = Pos2::new(ic.x + dx * 7.0, ic.y + dy * 7.0);
             let p1 = Pos2::new(p0.x - dx * 5.0, p0.y);
             let p2 = Pos2::new(p0.x, p0.y - dy * 5.0);
-            painter.line_segment([p1, p0], Stroke::new(1.6, TEXT_2));
-            painter.line_segment([p0, p2], Stroke::new(1.6, TEXT_2));
+            painter.line_segment([p1, p0], Stroke::new(1.6, Color32::from_rgb(0x06, 0x0A, 0x0F)));
+            painter.line_segment([p0, p2], Stroke::new(1.6, Color32::from_rgb(0x06, 0x0A, 0x0F)));
         }
         if sec_resp.clicked() {
             self.fullscreen = !self.fullscreen;
