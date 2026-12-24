@@ -1,0 +1,873 @@
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::net::{IpAddr, TcpListener, TcpStream};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use mdns_sd::{ServiceDaemon, ServiceInfo};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use serde_json::{json, Value};
+
+mod caststream;
+mod gui;
+
+const NS_DEVICEAUTH: &str = "urn:x-cast:com.google.cast.tp.deviceauth";
+
+const NS_RECEIVER: &str = "urn:x-cast:com.google.cast.receiver";
+const NS_CONNECTION: &str = "urn:x-cast:com.google.cast.tp.connection";
+const NS_HEARTBEAT: &str = "urn:x-cast:com.google.cast.tp.heartbeat";
+const NS_MEDIA: &str = "urn:x-cast:com.google.cast.media";
+const NS_WEBRTC: &str = "urn:x-cast:com.google.cast.webrtc";
+
+const APP_DEFAULT_MEDIA: &str = "CC1AD845";
+const APP_MIRRORING: &str = "0F5096E8";
+const APP_BACKDROP: &str = "E8C28D3C";
+
+// ---------------------------------------------------------------- protobuf
+
+#[derive(Default, Clone, Debug)]
+struct CastMessage {
+    protocol_version: u64,
+    source_id: String,
+    destination_id: String,
+    namespace: String,
+    payload_type: u64,
+    payload_utf8: Option<String>,
+    payload_binary: Option<Vec<u8>>,
+}
+
+fn put_varint(buf: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let mut b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        buf.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut result: u64 = 0;
+    let mut shift = 0;
+    while *pos < buf.len() {
+        let b = buf[*pos];
+        *pos += 1;
+        result |= ((b & 0x7f) as u64) << shift;
+        if b & 0x80 == 0 {
+            return Some(result);
+        }
+        shift += 7;
+        if shift > 63 {
+            return None;
+        }
+    }
+    None
+}
+
+fn enc_varint_field(buf: &mut Vec<u8>, field: u32, v: u64) {
+    put_varint(buf, ((field as u64) << 3) | 0);
+    put_varint(buf, v);
+}
+
+fn enc_bytes_field(buf: &mut Vec<u8>, field: u32, data: &[u8]) {
+    put_varint(buf, ((field as u64) << 3) | 2);
+    put_varint(buf, data.len() as u64);
+    buf.extend_from_slice(data);
+}
+
+impl CastMessage {
+    fn encode(&self) -> Vec<u8> {
+        let mut body = Vec::new();
+        enc_varint_field(&mut body, 1, self.protocol_version);
+        if !self.source_id.is_empty() {
+            enc_bytes_field(&mut body, 2, self.source_id.as_bytes());
+        }
+        if !self.destination_id.is_empty() {
+            enc_bytes_field(&mut body, 3, self.destination_id.as_bytes());
+        }
+        enc_bytes_field(&mut body, 4, self.namespace.as_bytes());
+        enc_varint_field(&mut body, 5, self.payload_type);
+        if let Some(ref s) = self.payload_utf8 {
+            enc_bytes_field(&mut body, 6, s.as_bytes());
+        }
+        if let Some(ref b) = self.payload_binary {
+            enc_bytes_field(&mut body, 7, b);
+        }
+        let mut framed = Vec::with_capacity(body.len() + 4);
+        framed.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        framed.extend_from_slice(&body);
+        framed
+    }
+
+    fn decode(buf: &[u8]) -> Option<CastMessage> {
+        let mut m = CastMessage::default();
+        let mut pos = 0usize;
+        while pos < buf.len() {
+            let key = read_varint(buf, &mut pos)?;
+            let field = (key >> 3) as u32;
+            let wire = (key & 7) as u8;
+            match wire {
+                0 => {
+                    let v = read_varint(buf, &mut pos)?;
+                    if field == 1 {
+                        m.protocol_version = v;
+                    } else if field == 5 {
+                        m.payload_type = v;
+                    }
+                }
+                2 => {
+                    let len = read_varint(buf, &mut pos)? as usize;
+                    if pos + len > buf.len() {
+                        return None;
+                    }
+                    let data = &buf[pos..pos + len];
+                    pos += len;
+                    match field {
+                        2 => m.source_id = String::from_utf8_lossy(data).to_string(),
+                        3 => m.destination_id = String::from_utf8_lossy(data).to_string(),
+                        4 => m.namespace = String::from_utf8_lossy(data).to_string(),
+                        6 => m.payload_utf8 = Some(String::from_utf8_lossy(data).to_string()),
+                        7 => m.payload_binary = Some(data.to_vec()),
+                        _ => {}
+                    }
+                }
+                5 => {
+                    pos += 4;
+                }
+                1 => {
+                    pos += 8;
+                }
+                _ => return None,
+            }
+        }
+        Some(m)
+    }
+}
+
+// ---------------------------------------------------------------- logging
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn log_line(s: &str) {
+    println!("[{}] {}", now_ms(), s);
+    let _ = std::io::stdout().flush();
+}
+
+// ---------------------------------------------------------------- state
+
+#[derive(Clone)]
+struct AppEntry {
+    app_id: String,
+    display_name: String,
+    transport_id: String,
+    session_id: String,
+}
+
+#[derive(Clone)]
+struct MediaEntry {
+    media_session_id: i64,
+    content_id: String,
+    content_type: String,
+    player_state: String,
+    duration: f64,
+    current_time: f64,
+}
+
+struct State {
+    device_id: String,
+    name: String,
+    receiver_id: String,
+    apps: Vec<AppEntry>,
+    media: Vec<MediaEntry>,
+    next_transport: i64,
+    next_session: i64,
+    next_media_session: i64,
+    decode: bool,
+    device_cert_der: Vec<u8>,
+    device_key_pkcs8: Vec<u8>,
+    frame_slot: caststream::FrameSlot,
+    shared: Arc<gui::Shared>,
+}
+
+type TlsStream = StreamOwned<ServerConnection, TcpStream>;
+
+fn send_msg(w: &mut TlsStream, source: &str, dest: &str, ns: &str, payload: &str) {
+    let m = CastMessage {
+        protocol_version: 0,
+        source_id: source.to_string(),
+        destination_id: dest.to_string(),
+        namespace: ns.to_string(),
+        payload_type: 0,
+        payload_utf8: Some(payload.to_string()),
+        payload_binary: None,
+    };
+    let bytes = m.encode();
+    if let Err(e) = w.write_all(&bytes) {
+        log_line(&format!("!! write error: {e}"));
+    }
+    let _ = w.flush();
+    log_line(&format!(">> [{} -> {}] ns={} {}", source, dest, ns, payload));
+}
+
+fn app_json(a: &AppEntry) -> Value {
+    let namespaces: Vec<Value> = vec![
+        json!({"name": NS_MEDIA}),
+        json!({"name": NS_CONNECTION}),
+        json!({"name": NS_WEBRTC}),
+        json!({"name": "urn:x-cast:com.google.cast.streaming"}),
+    ];
+    json!({
+        "appId": a.app_id,
+        "displayName": a.display_name,
+        "isIdleScreen": false,
+        "launchedFromCloud": false,
+        "namespaces": namespaces,
+        "sessionId": a.session_id,
+        "statusText": "Ready To Cast",
+        "transportId": a.transport_id
+    })
+}
+
+fn receiver_status(st: &State, request_id: Option<Value>) -> String {
+    let apps: Vec<Value> = st.apps.iter().map(app_json).collect();
+    let mut v = json!({
+        "type": "RECEIVER_STATUS",
+        "status": {
+            "applications": apps,
+            "isActiveInput": true,
+            "isStandBy": false,
+            "volume": {
+                "controlType": "attenuation",
+                "level": 1.0,
+                "muted": false,
+                "stepInterval": 0.05
+            },
+            "userEq": {}
+        }
+    });
+    if let Some(rid) = request_id {
+        v["requestId"] = rid;
+    }
+    v.to_string()
+}
+
+fn media_status(request_id: Option<Value>, status: Vec<Value>) -> String {
+    let mut v = json!({"type": "MEDIA_STATUS", "status": status});
+    if let Some(rid) = request_id {
+        v["requestId"] = rid;
+    }
+    v.to_string()
+}
+
+fn media_entry_json(m: &MediaEntry) -> Value {
+    json!({
+        "mediaSessionId": m.media_session_id,
+        "playbackRate": 1,
+        "playerState": m.player_state,
+        "currentTime": m.current_time,
+        "supportedMediaCommands": 15,
+        "volume": {"level": 1.0, "muted": false},
+        "media": {
+            "contentId": m.content_id,
+            "contentType": m.content_type,
+            "streamType": "BUFFERED",
+            "duration": m.duration
+        }
+    })
+}
+
+fn app_display_name(app_id: &str) -> String {
+    match app_id {
+        APP_DEFAULT_MEDIA => "Default Media Receiver".to_string(),
+        APP_MIRRORING => "Mirroring".to_string(),
+        APP_BACKDROP => "Backdrop".to_string(),
+        other => other.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------- media decode
+
+fn ffmpeg_path() -> String {
+    let p = "/opt/instinct/media/bin/ffmpeg";
+    if std::path::Path::new(p).exists() {
+        p.to_string()
+    } else {
+        "ffmpeg".to_string()
+    }
+}
+
+// ---------------------------------------------------------------- device auth
+
+fn decode_auth_challenge(buf: &[u8]) -> Option<Vec<u8>> {
+    // AuthChallenge { bytes challenge = 1; }
+    let mut pos = 0usize;
+    while pos < buf.len() {
+        let key = read_varint(buf, &mut pos)?;
+        let field = (key >> 3) as u32;
+        let wire = (key & 7) as u8;
+        if wire == 2 {
+            let len = read_varint(buf, &mut pos)? as usize;
+            if pos + len > buf.len() {
+                return None;
+            }
+            let data = buf[pos..pos + len].to_vec();
+            pos += len;
+            if field == 1 {
+                return Some(data);
+            }
+        } else if wire == 0 {
+            read_varint(buf, &mut pos)?;
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+fn encode_auth_response(signature: &[u8], cert: &[u8]) -> Vec<u8> {
+    // AuthResponse { bytes signature = 1; bytes client_auth_certificate = 2; }
+    let mut out = Vec::new();
+    enc_bytes_field(&mut out, 1, signature);
+    enc_bytes_field(&mut out, 2, cert);
+    out
+}
+
+fn sign_sha256(pkcs8: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    let kp = ring::signature::RsaKeyPair::from_pkcs8(pkcs8).map_err(|e| format!("{e:?}"))?;
+    let mut sig = vec![0u8; kp.public().modulus_len()];
+    kp.sign(
+        &ring::signature::RSA_PKCS1_SHA256,
+        &ring::rand::SystemRandom::new(),
+        data,
+        &mut sig,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    Ok(sig)
+}
+
+// ---------------------------------------------------------------- session
+
+fn handle_connection(tls: TcpStream, cfg: Arc<ServerConfig>, st: Arc<Mutex<State>>) {
+    let peer = tls.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+    log_line(&format!("== TCP connect from {peer}"));
+    println!(">> device connected from {peer}");
+    {
+        let s = st.lock().unwrap();
+        s.shared.set(gui::UiState::Connecting, "a device is connecting");
+    }
+    let conn = match ServerConnection::new(cfg) {
+        Ok(c) => c,
+        Err(e) => {
+            log_line(&format!("!! rustls conn error: {e}"));
+            return;
+        }
+    };
+    let mut w = StreamOwned::new(conn, tls);
+    log_line(&format!("== TLS handshake ok with {peer}"));
+    loop {
+        let mut lenbuf = [0u8; 4];
+        if let Err(e) = w.read_exact(&mut lenbuf) {
+            log_line(&format!("== connection closed ({e})"));
+            return;
+        }
+        let n = u32::from_be_bytes(lenbuf) as usize;
+        if n == 0 || n > (1 << 22) {
+            log_line(&format!("!! bad frame length {n}"));
+            return;
+        }
+        let mut body = vec![0u8; n];
+        if let Err(e) = w.read_exact(&mut body) {
+            log_line(&format!("== read error ({e})"));
+            return;
+        }
+        let msg = match CastMessage::decode(&body) {
+            Some(m) => m,
+            None => {
+                log_line("!! could not decode CastMessage");
+                continue;
+            }
+        };
+        let payload = msg.payload_utf8.clone().unwrap_or_default();
+        log_line(&format!(
+            "<< [{} -> {}] ns={} {}",
+            msg.source_id, msg.destination_id, msg.namespace, payload
+        ));
+        let from = msg.source_id.clone();
+        let me = msg.destination_id.clone();
+        // reply as the id the sender addressed us by (receiver-0, receiver-<uuid>, or a transport)
+        let recv_id = me.clone();
+        let v: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+
+        match msg.namespace.as_str() {
+            NS_DEVICEAUTH => {
+                // CASTV2 device authentication: sender sends AuthChallenge, device signs it.
+                let payload_bytes = msg.payload_binary.clone().unwrap_or_default();
+                let challenge = decode_auth_challenge(&payload_bytes).unwrap_or_default();
+                log_line(&format!(
+                    "== DEVICEAUTH challenge received ({} bytes)",
+                    challenge.len()
+                ));
+                println!(">> بيتم التصادق على الشهادة (device auth)...");
+                let (cert, key) = {
+                    let s = st.lock().unwrap();
+                    (s.device_cert_der.clone(), s.device_key_pkcs8.clone())
+                };
+                let mut to_sign = challenge.clone();
+                to_sign.extend_from_slice(&cert);
+                match sign_sha256(&key, &to_sign) {
+                    Ok(sig) => {
+                        let reply = encode_auth_response(&sig, &cert);
+                        let m = CastMessage {
+                            protocol_version: 0,
+                            source_id: me.clone(),
+                            destination_id: from.clone(),
+                            namespace: NS_DEVICEAUTH.to_string(),
+                            payload_type: 1,
+                            payload_utf8: None,
+                            payload_binary: Some(reply),
+                        };
+                        let bytes = m.encode();
+                        let _ = w.write_all(&bytes);
+                        let _ = w.flush();
+                        log_line(&format!(
+                            "== DEVICEAUTH signed reply sent ({} byte signature)",
+                            sig.len()
+                        ));
+                    }
+                    Err(e) => log_line(&format!("!! deviceauth signing failed: {e}")),
+                }
+            }
+            NS_CONNECTION => {
+                let t = v["type"].as_str().unwrap_or("");
+                if t == "CONNECT" {
+                    let reply = json!({"type": "CONNECT"}).to_string();
+                    send_msg(&mut w, &me, &from, NS_CONNECTION, &reply);
+                } else {
+                    log_line(&format!("== connection namespace: {t}"));
+                }
+            }
+            NS_HEARTBEAT => {
+                let t = v["type"].as_str().unwrap_or("");
+                if t == "PING" {
+                    let rid = v.get("requestId").cloned().unwrap_or(Value::Null);
+                    let mut p = json!({"type": "PONG"});
+                    if !rid.is_null() {
+                        p["requestId"] = rid;
+                    }
+                    send_msg(&mut w, &me, &from, NS_HEARTBEAT, &p.to_string());
+                }
+            }
+            NS_RECEIVER => {
+                let t = v["type"].as_str().unwrap_or("").to_string();
+                let rid = v.get("requestId").cloned();
+                match t.as_str() {
+                    "GET_STATUS" => {
+                        let body = {
+                            let s = st.lock().unwrap();
+                            receiver_status(&s, rid)
+                        };
+                        send_msg(&mut w, &me, &from, NS_RECEIVER, &body);
+                    }
+                    "LAUNCH" => {
+                        let app_id = v["appId"].as_str().unwrap_or("").to_string();
+                        let (body, transport) = {
+                            let mut s = st.lock().unwrap();
+                            // a real device replaces whatever is running when a new LAUNCH arrives
+                            s.apps.clear();
+                            s.media.clear();
+                            if s.apps.is_empty() {
+                                s.next_transport += 1;
+                                s.next_session += 1;
+                                let transport =
+                                    format!("{}-{}", s.device_id.replace('-', ""), s.next_transport);
+                                let session =
+                                    format!("{}-{}", s.device_id.replace('-', ""), s.next_session);
+                                s.apps.push(AppEntry {
+                                    app_id: app_id.clone(),
+                                    display_name: app_display_name(&app_id),
+                                    transport_id: transport.clone(),
+                                    session_id: session,
+                                });
+                                log_line(&format!("== LAUNCH app {app_id} -> transport {transport}"));
+                                (receiver_status(&s, rid), Some(transport))
+                            } else {
+                                (receiver_status(&s, rid), None)
+                            }
+                        };
+                        send_msg(&mut w, &me, &from, NS_RECEIVER, &body);
+                        if let Some(transport) = transport {
+                            let connect = json!({"type": "CONNECT"}).to_string();
+                            send_msg(&mut w, &transport, &from, NS_CONNECTION, &connect);
+                            let body = {
+                                let s = st.lock().unwrap();
+                                media_status(None, vec![])
+                            };
+                            send_msg(&mut w, &transport, &from, NS_MEDIA, &body);
+                        }
+                    }
+                    "STOP" => {
+                        let body = {
+                            let mut s = st.lock().unwrap();
+                            s.apps.clear();
+                            s.media.clear();
+                            log_line("== STOP app");
+                            receiver_status(&s, rid)
+                        };
+                        send_msg(&mut w, &me, &from, NS_RECEIVER, &body);
+                    }
+                    "SET_VOLUME" => {
+                        let body = {
+                            let s = st.lock().unwrap();
+                            receiver_status(&s, rid)
+                        };
+                        send_msg(&mut w, &me, &from, NS_RECEIVER, &body);
+                    }
+                    "GET_APP_AVAILABILITY" => {
+                        let mut avail = serde_json::Map::new();
+                        if let Some(arr) = v["appId"].as_array() {
+                            for a in arr {
+                                if let Some(id) = a.as_str() {
+                                    avail.insert(id.to_string(), json!("APP_AVAILABLE"));
+                                }
+                            }
+                        }
+                        let mut p = json!({"type": "GET_APP_AVAILABILITY", "availability": avail});
+                        if let Some(r) = rid {
+                            p["requestId"] = r;
+                        }
+                        send_msg(&mut w, &me, &from, NS_RECEIVER, &p.to_string());
+                    }
+                    other => log_line(&format!("== unhandled receiver message: {other}")),
+                }
+            }
+            NS_MEDIA => {
+                let t = v["type"].as_str().unwrap_or("").to_string();
+                let rid = v.get("requestId").cloned();
+                match t.as_str() {
+                    "GET_STATUS" => {
+                        let body = {
+                            let s = st.lock().unwrap();
+                            let entries: Vec<Value> = s.media.iter().map(media_entry_json).collect();
+                            media_status(rid, entries)
+                        };
+                        send_msg(&mut w, &me, &from, NS_MEDIA, &body);
+                    }
+                    "LOAD" => {
+                        let content_id = v["media"]["contentId"].as_str().unwrap_or("").to_string();
+                        let content_type = v["media"]["contentType"]
+                            .as_str()
+                            .unwrap_or("video/mp4")
+                            .to_string();
+                        let duration = v["media"]["duration"].as_f64().unwrap_or(0.0);
+                        let (body, decode) = {
+                            let mut s = st.lock().unwrap();
+                            s.next_media_session += 1;
+                            let msid = s.next_media_session;
+                            s.media = vec![MediaEntry {
+                                media_session_id: msid,
+                                content_id: content_id.clone(),
+                                content_type: content_type.clone(),
+                                player_state: "PLAYING".to_string(),
+                                duration,
+                                current_time: 0.0,
+                            }];
+                            log_line(&format!("== LOAD media {content_id} ({content_type})"));
+                            let entries: Vec<Value> =
+                                s.media.iter().map(media_entry_json).collect();
+                            (media_status(rid, entries), s.decode)
+                        };
+                        send_msg(&mut w, &me, &from, NS_MEDIA, &body);
+                        let _ = decode;
+                    }
+                    "PLAY" | "PAUSE" | "STOP" | "SEEK" => {
+                        let body = {
+                            let mut s = st.lock().unwrap();
+                            if let Some(m) = s.media.first_mut() {
+                                match t.as_str() {
+                                    "PAUSE" => m.player_state = "PAUSED".to_string(),
+                                    "PLAY" => m.player_state = "PLAYING".to_string(),
+                                    "STOP" => m.player_state = "IDLE".to_string(),
+                                    "SEEK" => {
+                                        m.current_time = v["currentTime"].as_f64().unwrap_or(0.0)
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            let entries: Vec<Value> = s.media.iter().map(media_entry_json).collect();
+                            media_status(rid, entries)
+                        };
+                        send_msg(&mut w, &me, &from, NS_MEDIA, &body);
+                    }
+                    other => log_line(&format!("== unhandled media message: {other}")),
+                }
+            }
+            NS_WEBRTC => {
+                let t = v["type"].as_str().unwrap_or("").to_string();
+                log_line(&format!("== WEBRTC message type={t}"));
+                if t == "OFFER" {
+                    let (streams, indexes, ssrcs) = caststream::parse_offer(&v["offer"]);
+                    log_line(&format!(
+                        "== OFFER: {} usable video stream(s): {:?}",
+                        streams.len(),
+                        streams
+                            .iter()
+                            .map(|s| format!("{}/{}pt ssrc={}", s.codec, s.payload_type, s.ssrc))
+                            .collect::<Vec<_>>()
+                    ));
+                    if let Some(stream) = streams.first().cloned() {
+                        let (slot, status) = {
+                            let s = st.lock().unwrap();
+                            (s.frame_slot.clone(), s.shared.clone())
+                        };
+                        status.set(gui::UiState::Connecting, "offer received, opening the media port");
+                        match caststream::start_session(stream, slot, status) {
+                            Some(port) => {
+                                let answer =
+                                    caststream::build_answer(&v["seqNum"], &indexes, &ssrcs, port);
+                                log_line(&format!(
+                                    "== ANSWER sent: udpPort={} sendIndexes={:?}",
+                                    port, indexes
+                                ));
+                                send_msg(&mut w, &me, &from, NS_WEBRTC, &answer.to_string());
+                            }
+                            None => {
+                                let err = json!({
+                                    "type": "ANSWER",
+                                    "seqNum": v["seqNum"].clone(),
+                                    "result": "error",
+                                    "error": {"code": "internal", "description": "no udp socket"}
+                                });
+                                send_msg(&mut w, &me, &from, NS_WEBRTC, &err.to_string());
+                            }
+                        }
+                    } else {
+                        let err = json!({
+                            "type": "ANSWER",
+                            "seqNum": v["seqNum"].clone(),
+                            "result": "error",
+                            "error": {"code": "unsupported", "description": "no supported h264 stream offered"}
+                        });
+                        send_msg(&mut w, &me, &from, NS_WEBRTC, &err.to_string());
+                    }
+                }
+            }
+            other => {
+                log_line(&format!("== unhandled namespace: {other}"));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- main
+
+fn local_ip() -> Option<IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("8.8.8.8:80").ok()?;
+    s.local_addr().ok().map(|a| a.ip())
+}
+
+fn run_gui(
+    shared: Arc<gui::Shared>,
+    _tls: Arc<ServerConfig>,
+    _state: Arc<Mutex<State>>,
+    _port: u16,
+    name: String,
+) {
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1100.0, 700.0])
+            .with_min_inner_size([640.0, 400.0])
+            .with_title(format!("{name} - screen receiver")),
+        ..Default::default()
+    };
+    let sh = shared.clone();
+    let res = eframe::run_native(
+        "Instinct Cast",
+        options,
+        Box::new(move |_cc| Ok(Box::new(gui::App::new(sh)))),
+    );
+    if let Err(e) = res {
+        log_line(&format!("!! GUI failed to start: {e}"));
+        // headless fallback: keep the receiver running without a window
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut name = "Instinct Cast".to_string();
+    let mut port: u16 = 8009;
+    let mut decode = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--name" => {
+                if i + 1 < args.len() {
+                    name = args[i + 1].clone();
+                    i += 1;
+                }
+            }
+            "--port" => {
+                if i + 1 < args.len() {
+                    port = args[i + 1].parse().unwrap_or(8009);
+                    i += 1;
+                }
+            }
+            "--decode" => decode = true,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let ts = now_ms();
+    let device_id = format!(
+        "{:08x}-{:04x}-4{:03x}-a{:03x}-{:012x}",
+        (ts & 0xffff_ffff) as u32,
+        ((ts >> 32) & 0xffff) as u16,
+        ((ts >> 8) & 0x0fff) as u16,
+        (ts & 0x0fff) as u16,
+        (ts as u64).wrapping_mul(2654435761) & 0xffff_ffff_ffff
+    );
+    let receiver_id = format!("receiver-{device_id}");
+    log_line(&format!(
+        "== starting cast receiver: name='{name}' port={port} device_id={device_id}"
+    ));
+
+    // Real cast devices present an RSA certificate, and the sender's device-auth step
+    // makes the device sign a challenge with that key, so we need a real RSA key pair.
+    let key_path = "/tmp/cast-receiver-key.pem";
+    let cert_path = "/tmp/cast-receiver-cert.pem";
+    if !std::path::Path::new(key_path).exists() || !std::path::Path::new(cert_path).exists() {
+        let st = Command::new("openssl")
+            .args([
+                "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key_path, "-out",
+                cert_path, "-days", "3650", "-subj", &format!("/CN={device_id}"),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        log_line(&format!("== generated RSA device certificate {:?}", st));
+    }
+    let cert_pem = std::fs::read(cert_path).expect("read cert");
+    let key_pem = std::fs::read(key_path).expect("read key");
+    let certs: Vec<CertificateDer> = rustls_pemfile::certs(&mut &cert_pem[..])
+        .collect::<Result<Vec<_>, _>>()
+        .expect("parse certs");
+    let key = rustls_pemfile::private_key(&mut &key_pem[..])
+        .expect("parse key")
+        .expect("key present");
+    let key_pkcs8 = match &key {
+        PrivateKeyDer::Pkcs8(k) => k.secret_pkcs8_der().to_vec(),
+        other => {
+            let der = other.secret_der().to_vec();
+            der
+        }
+    };
+    let cert_der_bytes = certs[0].as_ref().to_vec();
+    let tls_cfg = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .expect("tls config");
+    let tls_cfg = Arc::new(tls_cfg);
+
+    let ip = local_ip().unwrap_or(IpAddr::from([127, 0, 0, 1]));
+    let daemon = ServiceDaemon::new().expect("mdns daemon");
+    let instance = format!("InstinctCast-{}", &device_id[..6]);
+    let host = format!("instinctcast-{}.local.", &device_id[..6]);
+    let mut props: HashMap<String, String> = HashMap::new();
+    props.insert("id".into(), device_id.clone());
+    props.insert("md".into(), "Chromecast".into());
+    props.insert("fn".into(), name.clone());
+    props.insert("ca".into(), "5".into());
+    props.insert("st".into(), "0".into());
+    props.insert("bs".into(), "FA8FCA5E0001".into());
+    props.insert("nf".into(), "1".into());
+    props.insert("rs".into(), "".into());
+    props.insert("ve".into(), "05".into());
+    props.insert("ic".into(), "/setup/icon.png".into());
+    let service = ServiceInfo::new(
+        "_googlecast._tcp.local.",
+        &instance,
+        &host,
+        ip.to_string(),
+        port,
+        props,
+    )
+    .expect("service info");
+    match daemon.register(service) {
+        Ok(_) => log_line(&format!(
+            "== mDNS registered _googlecast._tcp.local. as '{instance}' on {ip}:{port}"
+        )),
+        Err(e) => log_line(&format!("!! mDNS register failed: {e}")),
+    }
+
+    let frame_slot: caststream::FrameSlot = Arc::new(Mutex::new(None));
+    let shared = gui::Shared::new(name.clone(), frame_slot.clone());
+    let state = Arc::new(Mutex::new(State {
+        device_id: device_id.clone(),
+        name: name.clone(),
+        receiver_id: receiver_id.clone(),
+        apps: Vec::new(),
+        media: Vec::new(),
+        next_transport: 0,
+        next_session: 0,
+        next_media_session: 0,
+        decode,
+        device_cert_der: cert_der_bytes,
+        device_key_pkcs8: key_pkcs8,
+        frame_slot: frame_slot.clone(),
+        shared: shared.clone(),
+    }));
+
+    let listener = match TcpListener::bind(("0.0.0.0", port)) {
+        Ok(l) => l,
+        Err(e) => {
+            shared.set(gui::UiState::Error, format!("port {port} is busy: {e}"));
+            log_line(&format!("!! cannot bind port {port}: {e}"));
+            run_gui(shared.clone(), tls_cfg.clone(), state.clone(), port, name.clone());
+            return;
+        }
+    };
+    log_line(&format!("== listening for CASTV2 on 0.0.0.0:{port}"));
+    println!();
+    println!("======================================================");
+    println!("  Instinct Cast - شغال");
+    println!("  الاسم اللي هيظهر على الموبايل: {name}");
+    println!("  الخطوات: افتح بث الشاشة / Cast على الموبايل واختار الاسم ده");
+    println!("  سيب الشاشة دي مفتوحة. للإيقاف: Ctrl+C");
+    println!("======================================================");
+    println!();
+    {
+        let cfg = tls_cfg.clone();
+        let st = state.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(s) => {
+                        let cfg = cfg.clone();
+                        let st = st.clone();
+                        std::thread::spawn(move || handle_connection(s, cfg, st));
+                    }
+                    Err(e) => log_line(&format!("!! accept error: {e}")),
+                }
+            }
+        });
+    }
+    // keep the mDNS daemon alive for the life of the process
+    std::mem::forget(daemon);
+    run_gui(shared.clone(), tls_cfg.clone(), state.clone(), port, name.clone());
+}

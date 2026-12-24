@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>cast sender probe</title>
+  <style>body{font:15px system-ui;padding:20px}</style>
+</head>
+<body>
+<h2>Cast sender probe</h2>
+<p>Uses Google's official Cast Sender SDK (CAF) inside Chrome, i.e. Chrome's own device discovery.</p>
+<pre id="out"></pre>
+<script src="https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1"></script>
+<script>
+function report(m) {
+  document.getElementById('out').textContent += m + "\n";
+  fetch('http://127.0.0.1:8099/log?m=' + encodeURIComponent(m)).catch(function () {});
+}
+report('page loaded; cast sdk present: ' + (typeof cast !== 'undefined'));
+
+window.__onGCastApiAvailable = function (ok) {
+  report('__onGCastApiAvailable = ' + ok);
+  if (!ok) return;
+  try {
+    var ctx = cast.framework.CastContext.getInstance();
+    ctx.setOptions({
+      receiverApplicationId: chrome.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
+      autoJoinPolicy: chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED
+    });
+    report('CastContext configured');
+
+    if (chrome.cast && chrome.cast.getAvailableReceivers) {
+      chrome.cast.getAvailableReceivers(function (list) {
+        report('RECEIVERS: ' + JSON.stringify(list.map(function (r) { return r.friendlyName; })));
+      });
+    }
+
+    setTimeout(function () {
+      report('calling requestSession() (this opens the device picker)');
+      ctx.requestSession().then(function () {
+        var dev = ctx.getCurrentSession().getCastDevice();
+        report('SESSION STARTED on: ' + dev.friendlyName);
+      }).catch(function (e) {
+        report('requestSession failed: ' + e);
+      });
+    }, 4000);
+  } catch (e) {
+    report('exception: ' + e.message);
+  }
+};
+</script>
+</body>
+</html>
