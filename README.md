@@ -21,6 +21,16 @@ Known limits (honest list):
   self-signed certificate on first use; some senders (desktop Chrome) reject it.
 - Frame loss is not repaired (no NACK/retransmit), so a bad Wi-Fi link shows stutter.
 
+## Install (Linux)
+
+Download `instinct-cast_0.1.0_amd64.deb` from the
+[latest release](https://github.com/Abanoub-Nassif/instinct-cast/releases/latest), double-click it and
+press **Install** — no terminal needed. The package bundles ffmpeg and puts **Instinct Cast** in your
+applications menu. Ubuntu 22.04+ (64-bit).
+
+The same release also carries `InstinctCast-x86_64.AppImage`, a 5 MB single-file build for advanced
+users. It does **not** bundle ffmpeg, so ffmpeg must already be installed on the system.
+
 ## How it works
 
 1. **Discovery** — advertises `_googlecast._tcp.local` over mDNS with the usual TXT records
@@ -82,9 +92,10 @@ platform or feature does not work, say so in the PR rather than in the release n
 ## License
 
 - Source code in this repository: **MIT** (see `LICENSE`).
-- The Linux release asset (`InstinctCast-x86_64.AppImage`) is the **Lite** build: it does **not**
-  bundle ffmpeg, it uses the ffmpeg installed on the system, so the AppImage itself ships only MIT
-  code.
+- The Linux release carries two builds. `instinct-cast_0.1.0_amd64.deb` bundles an unmodified
+  **ffmpeg** binary, which is **GPLv3**, so the package as a whole is distributed under
+  GPLv3-compatible terms. `InstinctCast-x86_64.AppImage` is the **Lite** build: it does **not** bundle
+  ffmpeg (it uses the ffmpeg installed on the system), so the AppImage itself ships only MIT code.
 - A full build (see `scripts/build-appimage.sh`) bundles an unmodified **ffmpeg** binary, which is
   **GPLv3** (`--enable-gpl --enable-version3`); that AppImage as a whole is distributed under
   GPLv3-compatible terms. See `THIRD-PARTY-NOTICES.md`.

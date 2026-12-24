@@ -80,6 +80,8 @@
   .btn.primary:hover{transform:translateY(-1px)}
   .btn.soon{background:rgba(255,255,255,.05);color:var(--muted);border-color:var(--stroke);cursor:default}
   .meta{font-size:12px;color:var(--muted);text-align:center}
+  .card .alt{font-size:12px;color:var(--muted);text-align:center;text-decoration:none;border-bottom:1px dotted rgba(255,255,255,.25);padding-bottom:1px}
+  .card .alt:hover{color:var(--text)}
 
   section.how{margin:64px 0 0}
   h2{font-size:clamp(20px,3vw,26px);margin:0 0 18px;font-weight:800}
@@ -137,11 +139,12 @@
     <div class="cards">
       <div class="card ready">
         <div class="os"><span class="dot"></span> لينكس</div>
-        <p>AppImage — ينزّل ويتشغّل بالدوس عليه، من غير تثبيت. Ubuntu 22.04 أو أحدث، ٦٤ بت، ومحتاج ffmpeg من المستودع.</p>
-        <a class="btn primary" href="https://github.com/Abanoub-Nassif/instinct-cast/releases/latest/download/InstinctCast-x86_64.AppImage">
-          تحميل للينكس
+        <p>ملف تثبيت واحد (Ubuntu 22.04 أو أحدث، ٦٤ بت): نزّله، دوس عليه دبل كليك، وبعدين Install. هتلاقي البرنامج في قايمة البرامج.</p>
+        <a class="btn primary" href="https://github.com/Abanoub-Nassif/instinct-cast/releases/latest/download/instinct-cast_0.1.0_amd64.deb">
+          تحميل للينكس (.deb)
         </a>
-        <div class="meta">‏٥ ميجا · الإصدار v0.1.0</div>
+        <div class="meta">‏4.7 ميجا · الإصدار v0.1.0</div>
+        <a class="alt" href="https://github.com/Abanoub-Nassif/instinct-cast/releases/latest/download/InstinctCast-x86_64.AppImage">أو نسخة AppImage — للمتقدمين</a>
       </div>
 
       <div class="card">
@@ -165,8 +168,8 @@
     <div class="steps">
       <div class="step">
         <div class="n">١</div>
-        <h3>نزّل وشغّل</h3>
-        <p>سطّب ffmpeg مرة واحدة: <code>sudo apt install ffmpeg</code>. بعدين نزّل الـAppImage، ومن الترمنال: <code>chmod +x InstinctCast-x86_64.AppImage</code> ثم شغّله.</p>
+        <h3>نزّل وسطّب</h3>
+        <p>نزّل ملف الـdeb، دوس عليه دبل كليك، واختار Install. بعدها افتح البرنامج من قايمة البرامج.</p>
       </div>
       <div class="step">
         <div class="n">٢</div>
@@ -187,7 +190,7 @@
   </section>
 
   <footer>
-    <div>Instinct Cast · مفتوح المصدر · الكود برخصة MIT، وبيستخدم ffmpeg بتاع النظام (GPLv3)</div>
+    <div>Instinct Cast · مفتوح المصدر · الكود برخصة MIT، وملف التثبيت .deb فيه ffmpeg برخصة GPLv3</div>
     <div>
       <a href="https://github.com/Abanoub-Nassif/instinct-cast" target="_blank" rel="noopener">GitHub</a> ·
       <a href="https://github.com/Abanoub-Nassif/instinct-cast/releases" target="_blank" rel="noopener">الإصدارات</a>
