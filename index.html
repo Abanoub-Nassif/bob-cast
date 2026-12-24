@@ -86,9 +86,16 @@
   .wrap{width:100%;max-width:1120px;margin-inline:auto;padding-inline:clamp(16px,4.5vw,32px)}
 
   .top{
+    position:sticky;top:0;z-index:60;
+    background:rgba(2,6,23,.72);
+    -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
+    border-bottom:1px solid transparent;
+    transition:background-color var(--t) var(--ease),border-color var(--t) var(--ease);
+  }
+  .top.is-scrolled{background:rgba(2,6,23,.9);border-bottom-color:var(--border)}
+  .top-inner{
     display:flex;align-items:center;justify-content:space-between;
-    gap:var(--s2) var(--s4);flex-wrap:wrap;
-    padding-block:clamp(14px,2.6vw,26px);
+    gap:var(--s2) var(--s4);padding-block:10px;
   }
   .brand{
     display:inline-flex;align-items:center;gap:10px;min-height:44px;
@@ -101,16 +108,10 @@
     border-radius:var(--r-sm);color:var(--muted);text-decoration:none;font-size:15px;
     transition:color var(--t-fast) var(--ease),background-color var(--t-fast) var(--ease);
   }
+  .top nav a[aria-current="true"]{color:var(--fg);background:rgba(148,163,184,.10)}
   @media (hover:hover){ .top nav a:hover{color:var(--fg);background:rgba(148,163,184,.10)} }
 
   .hero{margin-top:0;padding-block:clamp(16px,3.6vw,40px) 0;text-align:start}
-  .pill{
-    display:inline-flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px;
-    padding:8px 14px;border-radius:var(--r-pill);
-    background:var(--glass);border:1px solid var(--border);
-    color:var(--muted);font-size:13.5px;line-height:1.4;
-  }
-  .pill b{color:var(--success);font-weight:700}
   h1{
     font-size:clamp(27px,6.4vw,56px);line-height:1.22;
     margin:var(--s5) 0 var(--s4);font-weight:900;
@@ -173,6 +174,7 @@
     border-color:var(--border);cursor:not-allowed;
   }
   .btn.soon:disabled{opacity:1}
+  .cta-mini{display:none;min-height:40px;padding:8px 16px;font-size:14px}
 
   section{margin-top:var(--s8)}
   h2{font-size:clamp(21px,3.4vw,28px);line-height:1.35;margin:0 0 var(--s4);font-weight:800;text-wrap:balance}
@@ -220,13 +222,8 @@
   @media (hover:hover){ footer a:hover{color:var(--fg)} }
 
   @media (max-width:640px){
-    .top{flex-direction:column;align-items:flex-start;gap:12px;padding-block:14px}
-    .top nav{width:100%;justify-content:flex-start;gap:8px;flex-wrap:wrap}
-    .top nav a{
-      min-height:36px;padding:6px 12px;font-size:14px;line-height:1.4;
-      color:var(--muted);background:transparent;border:1px solid var(--border);
-      border-radius:var(--r-pill);white-space:nowrap;
-    }
+    .top nav{display:none}
+    .cta-mini{display:inline-flex}
     .hero{padding-block:20px 0}
     .lead{margin-bottom:var(--s4)}
   }
@@ -251,9 +248,8 @@
 <body>
 <a class="skip" href="#main">تخطَّ إلى المحتوى</a>
 <div class="field" aria-hidden="true"></div>
-<div class="wrap">
-
-  <header class="top">
+<header class="top">
+  <div class="wrap top-inner">
     <a class="brand" href="#main">
       <img src="assets/icon.png" width="34" height="34" alt="">
       <span>Bob Cast</span>
@@ -263,12 +259,15 @@
       <a href="#how">طريقة الاستخدام</a>
       <a href="https://github.com/Abanoub-Nassif/bob-cast" target="_blank" rel="noopener">الكود</a>
     </nav>
-  </header>
+    <a class="btn primary cta-mini" href="https://github.com/Abanoub-Nassif/bob-cast/releases/download/v0.3.0/bob-cast_0.3.0_amd64.deb">تحميل</a>
+  </div>
+</header>
+
+<div class="wrap">
 
   <main id="main">
 
     <section class="hero" aria-labelledby="hero-title">
-      <p class="pill">مجاني ومفتوح المصدر · <b>الإصدار 0.3.0 للينكس</b></p>
       <h1 id="hero-title">شاشة موبايلك على <span>الكمبيوتر</span><br>من غير كابل ومن غير تطبيق</h1>
       <p class="lead">
         البرنامج بيخلي الكمبيوتر يبان في قايمة بث الشاشة على الموبايل، زي التلفزيون.
@@ -277,7 +276,7 @@
       </p>
       <div class="hero-cta">
         <a class="btn primary" href="https://github.com/Abanoub-Nassif/bob-cast/releases/download/v0.3.0/bob-cast_0.3.0_amd64.deb">تحميل للينكس</a>
-        <p class="meta" dir="auto">5.5 ميجا · ملف deb · الإصدار 0.3.0</p>
+        <p class="meta" dir="auto">مجاني ومفتوح المصدر · 5.5 ميجا · ملف deb · الإصدار 0.3.0</p>
       </div>
       <div class="shot">
         <picture>
@@ -387,5 +386,29 @@
   </footer>
 
 </div>
+
+<script>
+(function(){
+  var bar=document.querySelector(".top");
+  function onScroll(){bar.classList.toggle("is-scrolled",window.scrollY>8)}
+  onScroll();addEventListener("scroll",onScroll,{passive:true});
+
+  var links=[].slice.call(document.querySelectorAll('.top nav a[href^="#"]'));
+  var map={};
+  links.forEach(function(a){var el=document.getElementById(a.getAttribute("href").slice(1));if(el)map[el.id]=a});
+  if("IntersectionObserver" in window && Object.keys(map).length){
+    var io=new IntersectionObserver(function(entries){
+      entries.forEach(function(e){
+        var a=map[e.target.id];if(!a)return;
+        if(e.isIntersecting){
+          links.forEach(function(l){l.removeAttribute("aria-current")});
+          a.setAttribute("aria-current","true");
+        }
+      });
+    },{rootMargin:"-45% 0px -50% 0px"});
+    Object.keys(map).forEach(function(id){io.observe(document.getElementById(id))});
+  }
+})();
+</script>
 </body>
 </html>
