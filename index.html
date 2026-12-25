@@ -134,6 +134,7 @@
     box-shadow:0 40px 90px -46px rgba(0,0,0,.9),0 0 0 1px rgba(255,255,255,.03) inset;
   }
   .shot img{display:block;width:100%;height:auto;border-radius:calc(var(--r-xl) - 8px)}
+  .shot.tight{max-width:820px;margin-top:var(--s5)}
   .hero-cta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s4);margin-bottom:var(--s6)}
   .hero-cta .btn{min-width:200px}
   .hero-cta .meta{margin:0;font-size:13px;line-height:1.6;color:var(--muted)}
@@ -283,8 +284,8 @@
       </div>
       <div class="shot">
         <picture>
-          <source media="(max-width:640px)" srcset="assets/hero-mobile.png" width="760" height="600">
-          <img src="assets/hero.png" width="1100" height="700" alt="نافذة Bob Cast وهي بتعرض بث من موبايل" fetchpriority="high" decoding="async">
+          <source media="(max-width:640px)" srcset="assets/hero-mobile.png" width="760" height="620">
+          <img src="assets/hero.png" width="1500" height="940" alt="نافذة Bob Cast وهي بتعرض بث من موبايل" fetchpriority="high" decoding="async">
         </picture>
       </div>
     </section>
@@ -359,6 +360,9 @@
           <h3>اختار الكمبيوتر</h3>
           <p>هتلاقي اسم الكمبيوتر في القايمة. دوس عليه، والبث هيظهر في النافذة. زر ملء الشاشة بيكبّرها.</p>
         </div>
+      </div>
+      <div class="shot tight">
+        <img src="assets/waiting.png" width="1100" height="689" alt="نافذة Bob Cast وهي مستنية الموبايل، وفيها زرار ابدأ الاستقبال" loading="lazy" decoding="async">
       </div>
     </section>
 
