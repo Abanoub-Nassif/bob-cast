@@ -115,9 +115,10 @@ if not receiver or not recorder:
 log("== receiver")
 if receiver:
     tap(receiver["cx"], receiver["cy"], "استقبال كشاشة")
-    time.sleep(5)
+    time.sleep(6)
     focus()
     shot("02-receiver")
+    dump("02-receiver")
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     time.sleep(3)
     shot("02b-home-again")
@@ -141,6 +142,47 @@ if recorder:
     else:
         log("no consent dialog found after opening the recorder")
         problems.append("no consent dialog")
+
+log("== real cast")
+if receiver:
+    tap(receiver["cx"], receiver["cy"], "استقبال كشاشة")
+    time.sleep(6)
+    focus()
+    shot("05-receiver-before-cast")
+    dump("05-receiver-before-cast")
+    log(adb("forward", "tcp:8009", "tcp:8009").strip())
+    log(adb("forward", "--list").strip())
+    sample = subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=720x1280:rate=25", "-t", "6",
+         "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-f", "h264", "/tmp/s.h264"],
+        capture_output=True)
+    log("ffmpeg rc=%d %s" % (sample.returncode, sample.stderr.decode("utf-8", "replace")[-300:]))
+    log("sample bytes: %d" % (os.path.getsize("/tmp/s.h264") if os.path.exists("/tmp/s.h264") else -1))
+    sender = "test/cast-sender.js"
+    if not os.path.exists(sender):
+        log("SENDER MISSING: %s is not in the repo, skipping the live cast" % sender)
+        problems.append("test/cast-sender.js missing")
+    else:
+        proc = subprocess.Popen(
+            ["node", sender, "127.0.0.1", "8009", "--h264", "/tmp/s.h264", "--seconds", "8",
+             "--size", "720x1280"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(5)
+        shot("06-receiver-casting")
+        dump("06-receiver-casting")
+        time.sleep(2)
+        shot("07-receiver-casting-later")
+        try:
+            out, _ = proc.communicate(timeout=40)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, _ = proc.communicate()
+        with open(os.path.join(OUT, "sender.log"), "w", encoding="utf-8") as f:
+            f.write(out or "")
+        log("sender output:\n" + (out or "")[:2000])
+    time.sleep(2)
+    shot("08-receiver-after-cast")
+    dump("08-receiver-after-cast")
 
 log("== logcat")
 logcat = adb("logcat", "-d", "-v", "threadtime")
