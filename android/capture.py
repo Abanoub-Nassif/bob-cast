@@ -64,18 +64,30 @@ def find(nodes, *needles):
     return None
 
 
-def focus():
-    for line in adb("shell", "dumpsys", "window").splitlines():
-        if "mCurrentFocus" in line:
-            log("focus: " + line.strip())
-            return line
-    return ""
+def dismiss_system_overlays(name):
+    """Android's 'Viewing full screen' toast has a GOT IT button that blocks the dump."""
+    nodes = dump(name + "-overlay")
+    for _ in range(2):
+        got = find(nodes, "GOT IT", "Got it", "فهمت")
+        if not got:
+            return nodes
+        tap(got["cx"], got["cy"], "dismiss system overlay")
+        time.sleep(1.5)
+        nodes = dump(name + "-overlay2")
+    return nodes
+
+
+def go_home():
+    log(adb("shell", "am", "start", "-W", "-n", PKG + "/.ui.HomeActivity").strip())
+    time.sleep(3)
+    return dump("home-again")
 
 
 log("== device")
 log(adb("shell", "getprop", "ro.build.version.sdk").strip())
 adb("shell", "wm", "size", "720x1600")
 adb("shell", "wm", "density", "320")
+adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
 log(adb("shell", "wm", "size").strip())
 log(adb("shell", "wm", "density").strip())
 
@@ -91,60 +103,46 @@ adb("logcat", "-c")
 
 log("== launch")
 log(adb("shell", "am", "start", "-W", "-n", PKG + "/.ui.HomeActivity").strip())
-time.sleep(8)
-focus()
+time.sleep(6)
+shot("01-home")
+nodes = dismiss_system_overlays("01-home")
 shot("01-home")
 nodes = dump("01-home")
 
-labels = [("استقبال كشاشة", "02-receiver", ".ui.ReceiverActivity"),
-          ("تسجيل الشاشة", "03-recorder", ".ui.RecorderActivity")]
-menu_shot_done = False
-for label, name, activity in labels:
+steps = [("استقبال كشاشة", "02-receiver"), ("تسجيل الشاشة", "03-recorder")]
+for label, name in steps:
     node = find(nodes, label)
     if node is None:
-        if not menu_shot_done:
-            log("labels are not on the home screen, opening the menu")
-            menu = find(nodes, "menu", "Menu", "navigation", "Navigation", "drawer", "Drawer", "المزيد", "القائمة", "الإعدادات")
-            if menu:
-                tap(menu["cx"], menu["cy"], "menu: " + menu["text"])
-            else:
-                tap(680, 100, "top-start corner")
-            time.sleep(1.5)
-            shot("01b-menu")
-            nodes = dump("01b-menu")
-            menu_shot_done = True
-            node = find(nodes, label)
-    if node is None:
-        log("label missing: %s, starting its activity directly" % label)
-        problems.append("label not tappable: " + label)
-        log(adb("shell", "am", "start", "-W", "-n", PKG + "/" + activity).strip())
-        time.sleep(4)
-    else:
-        tap(node["cx"], node["cy"], "label: " + node["text"])
-        time.sleep(3)
-    focus()
+        log("label missing on the home screen: %s" % label)
+        problems.append("label not found: " + label)
+        nodes = go_home()
+        node = find(nodes, label)
+        if node is None:
+            continue
+    tap(node["cx"], node["cy"], "label: " + node["text"])
+    time.sleep(4)
+    nodes = dismiss_system_overlays(name)
     shot(name)
-    after = dump(name)
+    nodes = dump(name)
 
     if name == "03-recorder":
-        consent = find(after, "Start now", "ابدأ الآن", "ابدأ التسجيل", "Cast", "ابدأ")
+        consent = find(nodes, "Start now", "ابدأ الآن", "ابدأ التسجيل", "Start recording")
         if consent:
             tap(consent["cx"], consent["cy"], "consent: " + consent["text"])
             time.sleep(4)
-            focus()
             shot("04-recording")
-
-    adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    time.sleep(2)
-    nodes = dump(name + "-back")
+            dump("04-recording")
+        else:
+            log("no consent dialog on screen after opening the recorder")
+    nodes = go_home()
 
 log("== logcat")
 logcat = adb("logcat", "-d", "-v", "threadtime")
 with open(os.path.join(OUT, "logcat.txt"), "w", encoding="utf-8") as f:
     f.write(logcat)
 crash = [l for l in logcat.splitlines()
-         if "FATAL EXCEPTION" in l or "AndroidRuntime" in l or "beginning of crash" in l
-         or ("E ActivityManager" in l and PKG in l)]
+         if "FATAL EXCEPTION" in l or "E AndroidRuntime" in l or "beginning of crash" in l
+         or "ANR in" in l or "Force finishing" in l or "has died" in l or "Process " + PKG in l]
 with open(os.path.join(OUT, "crash.txt"), "w", encoding="utf-8") as f:
     f.write("\n".join(crash) if crash else "no crash lines")
 log("crash lines: %d" % len(crash))
