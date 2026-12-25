@@ -139,12 +139,19 @@ if recorder:
         focus()
         shot("04-recording")
         dump("04-recording")
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        time.sleep(2)
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        time.sleep(2)
     else:
         log("no consent dialog found after opening the recorder")
         problems.append("no consent dialog")
 
 log("== real cast")
 if receiver:
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    time.sleep(2)
+    start_home()
     tap(receiver["cx"], receiver["cy"], "استقبال كشاشة")
     time.sleep(6)
     focus()
@@ -152,19 +159,19 @@ if receiver:
     dump("05-receiver-before-cast")
     log(adb("forward", "tcp:8009", "tcp:8009").strip())
     log(adb("forward", "--list").strip())
-    sample = subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=720x1280:rate=25", "-t", "6",
-         "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-f", "h264", "/tmp/s.h264"],
-        capture_output=True)
-    log("ffmpeg rc=%d %s" % (sample.returncode, sample.stderr.decode("utf-8", "replace")[-300:]))
-    log("sample bytes: %d" % (os.path.getsize("/tmp/s.h264") if os.path.exists("/tmp/s.h264") else -1))
+    sample = "android/prebuilt/testsrc-720x1280.h264"
+    if not os.path.exists(sample):
+        log("SAMPLE MISSING: %s" % sample)
+        problems.append("sample missing")
+    else:
+        log("sample %s (%d bytes)" % (sample, os.path.getsize(sample)))
     sender = "test/cast-sender.js"
     if not os.path.exists(sender):
         log("SENDER MISSING: %s is not in the repo, skipping the live cast" % sender)
         problems.append("test/cast-sender.js missing")
     else:
         proc = subprocess.Popen(
-            ["node", sender, "127.0.0.1", "8009", "--h264", "/tmp/s.h264", "--seconds", "8",
+            ["node", sender, "127.0.0.1", "8009", "--h264", sample, "--seconds", "8",
              "--size", "720x1280"],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         time.sleep(5)
