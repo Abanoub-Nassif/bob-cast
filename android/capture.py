@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Install the Bob Cast APK on the emulator, open it, and photograph its screens."""
+"""Install the Bob Cast APK on the emulator, open it, and photograph its screens.
+
+Navigation is done with the coordinates from the home screen dump: uiautomator
+cannot dump while the receiver activity is in immersive full screen, so the
+script never depends on a dump taken after leaving home.
+"""
 import glob, os, re, subprocess, sys, time
 import xml.etree.ElementTree as ET
 
@@ -30,14 +35,15 @@ def shot(name):
 
 
 def dump(name):
-    adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+    adb("shell", "rm", "-f", "/sdcard/ui.xml")
+    out = adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
     path = os.path.join(OUT, name + ".xml")
     adb("pull", "/sdcard/ui.xml", path)
     nodes = []
     try:
         root = ET.parse(path).getroot()
     except Exception as exc:
-        log("xml parse failed: %r" % (exc,))
+        log("dump %s unusable (%r): %s" % (name, exc, out.strip()[:200]))
         return nodes
     for n in root.iter("node"):
         text = ((n.get("text") or "") + " " + (n.get("content-desc") or "")).strip()
@@ -46,7 +52,7 @@ def dump(name):
             continue
         x1, y1, x2, y2 = map(int, m.groups())
         nodes.append({"text": text, "cx": (x1 + x2) // 2, "cy": (y1 + y2) // 2})
-    log("screen %s: %s" % (name, [n["text"] for n in nodes if n["text"]][:25]))
+    log("screen %s: %s" % (name, [n["text"] for n in nodes if n["text"]][:20]))
     return nodes
 
 
@@ -64,23 +70,17 @@ def find(nodes, *needles):
     return None
 
 
-def dismiss_system_overlays(name):
-    """Android's 'Viewing full screen' toast has a GOT IT button that blocks the dump."""
-    nodes = dump(name + "-overlay")
-    for _ in range(2):
-        got = find(nodes, "GOT IT", "Got it", "فهمت")
-        if not got:
-            return nodes
-        tap(got["cx"], got["cy"], "dismiss system overlay")
-        time.sleep(1.5)
-        nodes = dump(name + "-overlay2")
-    return nodes
+def focus():
+    for line in adb("shell", "dumpsys", "window").splitlines():
+        if "mCurrentFocus" in line:
+            log("focus: " + line.strip())
+            return
 
 
-def go_home():
+def start_home():
     log(adb("shell", "am", "start", "-W", "-n", PKG + "/.ui.HomeActivity").strip())
     time.sleep(3)
-    return dump("home-again")
+    focus()
 
 
 log("== device")
@@ -101,40 +101,46 @@ log(adb("install", "-r", "-g", apk).strip())
 log("installed: " + adb("shell", "pm", "list", "packages", PKG).strip())
 adb("logcat", "-c")
 
-log("== launch")
-log(adb("shell", "am", "start", "-W", "-n", PKG + "/.ui.HomeActivity").strip())
-time.sleep(6)
-shot("01-home")
-nodes = dismiss_system_overlays("01-home")
+log("== home")
+start_home()
+time.sleep(3)
 shot("01-home")
 nodes = dump("01-home")
+receiver = find(nodes, "استقبال كشاشة")
+recorder = find(nodes, "تسجيل الشاشة")
+if not receiver or not recorder:
+    problems.append("home screen labels not found")
+    log("labels missing on the home screen")
 
-steps = [("استقبال كشاشة", "02-receiver"), ("تسجيل الشاشة", "03-recorder")]
-for label, name in steps:
-    node = find(nodes, label)
-    if node is None:
-        log("label missing on the home screen: %s" % label)
-        problems.append("label not found: " + label)
-        nodes = go_home()
-        node = find(nodes, label)
-        if node is None:
-            continue
-    tap(node["cx"], node["cy"], "label: " + node["text"])
-    time.sleep(4)
-    nodes = dismiss_system_overlays(name)
-    shot(name)
-    nodes = dump(name)
+log("== receiver")
+if receiver:
+    tap(receiver["cx"], receiver["cy"], "استقبال كشاشة")
+    time.sleep(5)
+    focus()
+    shot("02-receiver")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    time.sleep(3)
+    shot("02b-home-again")
+    focus()
 
-    if name == "03-recorder":
-        consent = find(nodes, "Start now", "ابدأ الآن", "ابدأ التسجيل", "Start recording")
-        if consent:
-            tap(consent["cx"], consent["cy"], "consent: " + consent["text"])
-            time.sleep(4)
-            shot("04-recording")
-            dump("04-recording")
-        else:
-            log("no consent dialog on screen after opening the recorder")
-    nodes = go_home()
+log("== recorder")
+if recorder:
+    start_home()
+    tap(recorder["cx"], recorder["cy"], "تسجيل الشاشة")
+    time.sleep(5)
+    focus()
+    shot("03-recorder")
+    nodes = dump("03-recorder")
+    consent = find(nodes, "Start now", "ابدأ الآن", "ابدأ التسجيل", "Start recording", "ابدأ")
+    if consent:
+        tap(consent["cx"], consent["cy"], "consent: " + consent["text"])
+        time.sleep(5)
+        focus()
+        shot("04-recording")
+        dump("04-recording")
+    else:
+        log("no consent dialog found after opening the recorder")
+        problems.append("no consent dialog")
 
 log("== logcat")
 logcat = adb("logcat", "-d", "-v", "threadtime")
@@ -142,11 +148,17 @@ with open(os.path.join(OUT, "logcat.txt"), "w", encoding="utf-8") as f:
     f.write(logcat)
 crash = [l for l in logcat.splitlines()
          if "FATAL EXCEPTION" in l or "E AndroidRuntime" in l or "beginning of crash" in l
-         or "ANR in" in l or "Force finishing" in l or "has died" in l or "Process " + PKG in l]
+         or "ANR in" in l or "Force finishing" in l or "has died" in l]
+app_errors = [l for l in logcat.splitlines() if PKG in l and (" E " in l or " W " in l)]
 with open(os.path.join(OUT, "crash.txt"), "w", encoding="utf-8") as f:
     f.write("\n".join(crash) if crash else "no crash lines")
+with open(os.path.join(OUT, "app-errors.txt"), "w", encoding="utf-8") as f:
+    f.write("\n".join(app_errors) if app_errors else "no app warnings or errors")
 log("crash lines: %d" % len(crash))
-for line in crash[:60]:
+for line in crash[:40]:
+    log("  " + line)
+log("app warn/error lines: %d" % len(app_errors))
+for line in app_errors[:40]:
     log("  " + line)
 log("problems: %s" % (problems or "none"))
 log("done")
