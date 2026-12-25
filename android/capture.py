@@ -5,7 +5,7 @@ Navigation is done with the coordinates from the home screen dump: uiautomator
 cannot dump while the receiver activity is in immersive full screen, so the
 script never depends on a dump taken after leaving home.
 """
-import glob, os, re, subprocess, sys, time
+import glob, os, re, subprocess, sys, time, urllib.request
 import xml.etree.ElementTree as ET
 
 OUT = os.path.join("android", "out")
@@ -62,6 +62,14 @@ def tap(x, y, why=""):
     time.sleep(2.5)
 
 
+def find_exact(nodes, *needles):
+    for n in nodes:
+        for needle in needles:
+            if n["text"].strip() == needle:
+                return n
+    return None
+
+
 def find(nodes, *needles):
     for n in nodes:
         for needle in needles:
@@ -91,11 +99,24 @@ adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confi
 log(adb("shell", "wm", "size").strip())
 log(adb("shell", "wm", "density").strip())
 
-apks = sorted(glob.glob("android/prebuilt/*.apk"))
-if not apks:
-    log("NO APK FOUND under android/prebuilt/")
+# The APK is not kept in the repo: it comes from the release asset (or a local path).
+apk = os.environ.get("BOBCAST_APK") or ""
+if not apk:
+    apks = sorted(glob.glob("android/prebuilt/*.apk"))
+    apk = apks[0] if apks else ""
+if not apk:
+    apk = os.path.join(OUT, "BobCast.apk")
+    url = os.environ.get("BOBCAST_APK_URL") or (
+        "https://github.com/Abanoub-Nassif/bob-cast/releases/download/v1.1.2/BobCast-1.1.2.apk")
+    log("== download %s" % url)
+    try:
+        urllib.request.urlretrieve(url, apk)
+    except Exception as exc:
+        log("APK DOWNLOAD FAILED: %s" % exc)
+        sys.exit(1)
+if not os.path.exists(apk):
+    log("NO APK: %s" % apk)
     sys.exit(1)
-apk = apks[0]
 log("== install %s" % apk)
 log(adb("install", "-r", "-g", apk).strip())
 log("installed: " + adb("shell", "pm", "list", "packages", PKG).strip())
@@ -106,8 +127,8 @@ start_home()
 time.sleep(3)
 shot("01-home")
 nodes = dump("01-home")
-receiver = find(nodes, "استقبال كشاشة")
-recorder = find(nodes, "تسجيل الشاشة")
+receiver = find_exact(nodes, "استقبال كشاشة") or find(nodes, "استقبال كشاشة")
+recorder = find_exact(nodes, "تسجيل الشاشة") or find(nodes, "تسجيل الشاشة")
 if not receiver or not recorder:
     problems.append("home screen labels not found")
     log("labels missing on the home screen")
@@ -170,6 +191,8 @@ if receiver:
         log("SENDER MISSING: %s is not in the repo, skipping the live cast" % sender)
         problems.append("test/cast-sender.js missing")
     else:
+        log(adb("emu", "redir", "add", "udp:5004:5004").strip())
+        log(adb("emu", "redir", "list").strip())
         proc = subprocess.Popen(
             ["node", sender, "127.0.0.1", "8009", "--h264", sample, "--seconds", "8",
              "--size", "720x1280"],
@@ -191,6 +214,41 @@ if receiver:
     shot("08-receiver-after-cast")
     dump("08-receiver-after-cast")
 
+log("== settings")
+start_home()
+time.sleep(2)
+nodes = dump("09-home-before-settings")
+log("on home: %s" % bool(find(nodes, "استقبال كشاشة")))
+if not find(nodes, "استقبال كشاشة"):
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    time.sleep(2)
+    start_home()
+    time.sleep(2)
+    nodes = dump("09-home-before-settings")
+    log("on home after back: %s" % bool(find(nodes, "استقبال كشاشة")))
+tap(620, 172, "gear")
+time.sleep(3)
+focus()
+shot("09-settings")
+nodes = dump("09-settings")
+probe = find(nodes, "اختبر المسار")
+if not probe:
+    log(adb("shell", "am", "start", "-W", "-n", PKG + "/.ui.SettingsActivity").strip())
+    time.sleep(3)
+    focus()
+    shot("09b-settings")
+    nodes = dump("09b-settings")
+    probe = find(nodes, "اختبر المسار")
+if probe:
+    tap(probe["cx"], probe["cy"], "اختبر المسار")
+    time.sleep(4)
+    focus()
+    shot("10-selftest")
+    dump("10-selftest")
+else:
+    log("self-test button not found on the settings screen")
+    problems.append("self-test button missing")
+
 log("== logcat")
 logcat = adb("logcat", "-d", "-v", "threadtime")
 with open(os.path.join(OUT, "logcat.txt"), "w", encoding="utf-8") as f:
@@ -199,6 +257,14 @@ crash = [l for l in logcat.splitlines()
          if "FATAL EXCEPTION" in l or "E AndroidRuntime" in l or "beginning of crash" in l
          or "ANR in" in l or "Force finishing" in l or "has died" in l]
 app_errors = [l for l in logcat.splitlines() if PKG in l and (" E " in l or " W " in l)]
+pid = adb("shell", "pidof", PKG).strip()
+app_lines = [l for l in logcat.splitlines() if (" %s " % pid) in l] if pid else []
+with open(os.path.join(OUT, "app.log"), "w", encoding="utf-8") as f:
+    f.write("\n".join(app_lines))
+log("app log lines: %d" % len(app_lines))
+for line in app_lines[-25:]:
+    log("  " + line)
+
 with open(os.path.join(OUT, "crash.txt"), "w", encoding="utf-8") as f:
     f.write("\n".join(crash) if crash else "no crash lines")
 with open(os.path.join(OUT, "app-errors.txt"), "w", encoding="utf-8") as f:

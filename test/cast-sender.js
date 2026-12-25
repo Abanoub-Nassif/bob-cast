@@ -113,7 +113,8 @@ function splitH264(buf) {
       len.writeUInt32BE(n.length, 0);
       parts.push(len, n);
     }
-    return { data: Buffer.concat(parts), keyFrame: (frame[0][0] & 0x1f) === 5 };
+    const keyFrame = frame.some((n) => (n[0] & 0x1f) === 5); // IDR anywhere in the AU
+    return { data: Buffer.concat(parts), keyFrame };
   });
 }
 

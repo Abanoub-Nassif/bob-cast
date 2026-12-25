@@ -159,6 +159,13 @@
   .card-cta{margin-top:auto;display:flex;flex-direction:column;gap:var(--s1)}
   .card .meta{font-size:12.5px;line-height:1.6;text-align:center;color:var(--muted);margin-top:2px}
 
+  .group-title{display:flex;align-items:center;gap:10px;margin:0 0 var(--s3);font-size:15px;font-weight:800;color:var(--muted)}
+  .group-title::after{content:"";flex:1;height:1px;background:var(--border)}
+  .group + .group{margin-top:var(--s6)}
+  .cards.single{grid-template-columns:1fr}
+  .cards.single .card-cta{width:100%;max-width:420px;margin-inline:auto}
+  .group .foot{margin-top:var(--s3);font-size:13px;line-height:1.65;color:var(--muted);text-align:center}
+
   .btn{
     display:inline-flex;align-items:center;justify-content:center;gap:8px;
     min-height:48px;padding:12px 20px;border-radius:14px;
@@ -259,6 +266,7 @@
     </a>
     <nav aria-label="روابط الصفحة">
       <a href="#download">التحميل</a>
+      <a href="#app">التطبيق</a>
       <a href="#how">طريقة الاستخدام</a>
       <a href="https://github.com/Abanoub-Nassif/bob-cast" target="_blank" rel="noopener">الكود</a>
     </nav>
@@ -291,6 +299,9 @@
 
     <section id="download" aria-labelledby="download-title">
       <h2 id="download-title" class="sr-only">التحميل</h2>
+
+      <div class="group">
+      <h3 class="group-title">البرنامج للكمبيوتر</h3>
       <div class="cards">
 
         <article class="card ready">
@@ -320,6 +331,22 @@
           </div>
         </article>
 
+      </div>
+      </div>
+
+      <div class="group" id="app">
+        <h3 class="group-title">التطبيق</h3>
+        <div class="cards single">
+          <article class="card ready">
+            <h3 class="os"><span class="dot" aria-hidden="true"></span> أندرويد</h3>
+            <p>بيقوم بحاجتين: يبعت شاشة الموبايل للكمبيوتر، ويستقبل البث على الموبايل كشاشة.</p>
+            <div class="card-cta">
+              <a class="btn primary" href="https://github.com/Abanoub-Nassif/bob-cast/releases/download/v1.1.2/BobCast-1.1.2.apk">تحميل التطبيق</a>
+              <p class="meta" dir="auto">0.8 ميجا · ملف APK · الإصدار 1.1.2</p>
+            </div>
+          </article>
+        </div>
+        <p class="foot">التثبيت: نزّل الملف وافتحه، واسمح بالتثبيت من خارج المتجر أول مرة.</p>
       </div>
     </section>
 

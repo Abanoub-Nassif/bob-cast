@@ -33,6 +33,13 @@ applications menu. Ubuntu 22.04+ (64-bit), about 19 MB installed.
 > device on the same network can start a cast to the window. Keep the receiver off networks
 > you do not trust until 0.3.1 ships.
 
+## Install (Android)
+
+Download `BobCast-1.1.2.apk` from the
+[v1.1.2 release](https://github.com/Abanoub-Nassif/bob-cast/releases/tag/v1.1.2) and open it on the
+phone. The app receives a cast as a screen, and it sends the phone's screen to a computer running
+Bob Cast. Allow installing from outside the store the first time.
+
 ## How it works
 
 1. **Discovery**: advertises `_googlecast._tcp.local` over mDNS with the usual TXT records
