@@ -31,7 +31,7 @@ jobs:
           profile: Nexus 5
           cores: 2
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          emulator-options: -no-window -gpu guest -noaudio -no-boot-anim -no-snapshot -camera-back none
           script: python3 android/capture.py
 
       - name: Upload screenshots and logcat
